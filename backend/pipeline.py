@@ -16,12 +16,13 @@ from . import anatomy, ear_fit, export, subdiv, texture
 from . import debug as dbgmod
 from .assets import DATA, get_assets
 from .fit import Fitter, View, solve_pnp, yaw_from_R, landmark_weights
-from .landmarks import get_landmarker
+from .landmarks import FaceDet, get_landmarker
 from .quality import TEX_MAX_SIDE, check_photo, intrinsics, load_image
 
 RUNS = DATA / "runs"
 SLOTS = ["front", "right45", "left45", "right90", "left90"]
 REQUIRED = ["front", "right45", "left45"]
+PROFILE_MIN_YAW = 45.0     # a profile photo measured below this is a misplaced face mesh, not a profile
 
 
 class PipelineError(Exception):
@@ -44,7 +45,17 @@ def analyse_image(data: bytes, slot: str):
         rvec, tvec = solve_pnp(v, tmpl, landmark_weights(a))
         R, _ = cv2.Rodrigues(rvec)
         yaw = yaw_from_R(R)
+    misplaced = slot in ("right90", "left90") and yaw is not None and abs(yaw) < PROFILE_MIN_YAW
+    if misplaced:
+        # a true profile measured as nearly frontal: MediaPipe put its face mesh on the ear or the hair
+        # (seen on full 90° profiles). Fitting to it would bend the whole head, so the photo is not used.
+        det = FaceDet(ok=False)
+        yaw = None
     errors, warns = check_photo(bgr, det, slot, yaw)
+    if misplaced:
+        warns[:] = ["Profil fotoğrafında yüz noktaları güvenilir bulunamadı (yüz yerine kulak ya da saç algılandı); "
+                    "bu fotoğraf kullanılmayacak. Başınızı biraz daha az çevirip (yaklaşık 75°, karşı gözün kirpikleri "
+                    "burnun arkasından hafifçe görünsün) tekrar çekin."]
     return {"bgr": bgr, "K": K, "focal": focal, "det": det, "yaw": yaw, "errors": errors, "warnings": warns}
 
 
