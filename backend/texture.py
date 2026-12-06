@@ -50,6 +50,8 @@ SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. glo
 SEAM_FINE_SIGMA_M = 0.0025                  # two-band: width of the fine-detail cross-fade at a seam (m)
 HAIR_FILL_POOL_M = 0.012                    # hair fill: beyond ~this from photographed hair, texels copy random
                                             # texels of the whole dense-hair source (no extruded stripes); 0 = off
+SKIN_FILL_FAR_CAP = 1.0                     # skin fill far from photographed skin: share of the person's median skin
+                                            # tone (0.9 left 10 % of the nearest side's tone: a seam where the side switches)
 MRF_LAMBDA = 0.8                            # Potts smoothness of the per-face photo choice
 SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
 HAIR_BLEND_BEST = 0.04                      # parsed hair seen worse than this fades into the hair fill
@@ -384,7 +386,7 @@ def _fill_3d(assets, verts, P, pf, col, good, src=None, feather_holes=None, feat
     if prior_map is not None:                     # per-texel prior (hair colour on the scalp, skin elsewhere)
         prior = prior_map[uidx]
     dm = d[:, 0:1]
-    a = np.clip((dm - 0.015) / 0.03, 0, 0.9)
+    a = np.clip((dm - 0.015) / 0.03, 0, SKIN_FILL_FAR_CAP)
     out[uidx] = c * (1 - a) + prior * a
     if feather_holes is not None and feather > 0 and (feather_holes & ~good).any():
         ht = cKDTree(P[feather_holes & ~good][::3])
