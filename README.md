@@ -186,6 +186,32 @@ Dürüst yorum:
 - Bilinen kusur: göz şekli ön fotoğrafa göre oturtulduğu için 3D göz küresi üst kapağın içinden yer yer taşıyor. Orada kapak derisi rengi noktalar halinde görünüyor; eskiden aynı yerde koyu gri bir bant vardı.
 - Ayrıştırıcının "göz" sınıfıyla sınırlamak denendi. Fotoğraflanmış göz dokuselleri 82k'dan 12k'ya düştü ve iris rengi kapaklara yayıldı, bu yüzden kullanılmadı.
 
+#### Ölçüm: saç dolgusu, ense rengi ve göz kapağı (2026-12-06)
+Bu üç bölge (tepe ve ense) fotoğraflarda görünmez; yalnızca kişinin kendi fotoğraflanmış renklerinden doldurulur, güven haritasında 0'dır ve gerçek anatomi olarak sunulmaz.
+- **Saç dolgusu (`HAIR_FILL_POOL_M` = 12 mm):**
+  - Önce her doldurulan dokusel, en yakın 24 fotoğraflanmış saç dokuselinden birini kopyalıyordu. Fotoğraf kenarından uzaklaştıkça bu 24 komşu hep aynı kenar dokuselleri oluyor, kenar deseni tepe boyunca paralel çizgiler halinde uzuyordu.
+  - Artık kenardan 5–12 mm sonra renk, tüm fotoğraflanmış yoğun saç kaynağından rastgele bir dokusele yumuşakça geçer: kişinin kendi saç tanesi, yönsüz.
+  - Ölçüm: tepedeki çizgiler kayboldu (görsel karşılaştırma). Saç sınırındaki renk adımı 3,6'dan 4,9'a çıktı (biraz kötü, BGR birimi), yüz, burun ve dudakta bırak-birini ΔE değişmedi (±0,02).
+- **Ense rengi (`SKIN_FILL_FAR_CAP` 0,9 → 1,0):**
+  - Fotoğraflanmış tenden uzak dolgu %90 kişinin medyan ten rengi, %10 en yakın tarafın rengiydi. Ensenin ortasında en yakın taraf soldan sağa geçtiği için dikey bir renk dikişi vardı.
+  - Artık uzak dolgu tamamen medyan tendir; dikiş kayboldu (arka ve 140° görünümler). Değişiklik yalnızca fotoğraflanmış tenden 4,2 cm'den uzak dokuselleri etkiler (yüz etkilenmez).
+- **Göz kapağı (`EYE_LID_MATCH`):**
+  - 3D kapak gerçeğinden biraz derinde olduğu için göz küresi yer yer kapağın içinden çıkıyor ve iki yüzey aynı pikseller için çekişiyordu: renkleri farklı olduğundan kapakta turuncu benekler.
+  - Fotoğrafta kapak altında kalan göz küresi dokuselleri artık o noktadaki ten dokusunun rengini alır. Ayrıştırıcının "göz" dediği piksele 2 px'e kadar fotoğraf rengi, 8 px'ten sonra ten rengi, arada yumuşak geçiş (sert sınır göz açıklığında leke bırakıyordu).
+  - Ölçüm (bırak-birini): göz küresi ΔE sol 15,28 → 15,02, sağ 13,29 → 14,11 (kötü); sağ kenar örtüşmesi 0,21 → 0,06 (kötü), çünkü kapak altında fotoğraftaki kirpik/kıvrım detayı yerine ten dokusunun daha yumuşak rengi var. Diğer bölgeler aynı. Sayısal sonuç karışık; görsel kusur (yandan bakışta kapakta turuncu benekler) belirgin biçimde kalktığı için tutuldu. `EYE_LID_MATCH = False` eski davranışa döner.
+  - Göz küresini küçültmek de denendi (%1,5 ve %3): benekleri azaltıyor ama gidermiyor ve göz köşelerinde boşluk açıyor; kullanılmadı.
+- **Bulanıklık: dikişte ince detay geçişi (`SEAM_FINE_SIGMA_M`) denendi, değiştirilmedi:**
+
+  | bırak-birini | 2,5 mm (mevcut) | 1,2 mm |
+  |---|---|---|
+  | Keskinlik yüz / burun / sağ göz | 2,19 / 0,79 / 1,84 | 2,27 / 0,84 / 2,10 |
+  | Kenar örtüşmesi sol / sağ göz | **0,195 / 0,098** | 0,183 / 0,079 |
+  | ΔE burun / yüz | **10,54 / 10,49** | 10,65 / 10,52 |
+  | Dudak konum tutarlılığı (% göz arası) | **2,65** | 2,91 |
+
+  Daha dar geçiş biraz daha keskin görünüyor ama iki fotoğraf arasındaki birkaç piksellik kayma çizgileri kırıyor (kenar örtüşmesi ve konum kötüleşiyor). Ölçülebilir kazanç olmadığı için 2,5 mm kaldı. Potts düzgünlüğü `MRF_LAMBDA` 0,8 → 2,0 de sonucu değiştirmedi.
+  Kalan bulanıklığın asıl kaynağı çözünürlük: yüzde fotoğraf ~2,5–3 px/mm, doku 2048'de ~4,9 dokusel/mm. Fotoğrafta olmayan detay eklenmiyor.
+
 #### Malzeme ve görüntüleme (2026-12-06)
 - **Görüntü tabanlı ışık (IBL):**
   - Görüntüleyici, kendi yazdığımız küçük bir stüdyo ortamını (gri oda, solda üstte yumuşak kutu, sağda şerit, üst ve arka ışık) three.js'in `PMREMGenerator`'ı ile bir kez önceden süzer.
@@ -320,6 +346,8 @@ Kaynak: `data/compare_colab/report.json`. Bu klasör fotoğraf içerdiği için 
 - Önce ve sonra aynı doku ve aynı yüz geometrisini kullanır; yalnızca burun maskesi içindeki köşeler hareket eder (`verify_deform.mjs`).
 - Işık temizleme yapılmaz: ten rengi ve gölgeler fotoğraftaki gibidir (keskin düşen gölgeler, ör. burun altı, dokuda kalır).
 - Doku ayrıntısı fotoğrafların çözünürlüğüyle sınırlıdır (bkz. "4096 seçeneği").
+- Bu çekimde kişi siyah balıkçı yaka giydiği için boyun derisi fotoğraflanmamıştır; boyun, ense, başın tepesi ve kulak arkası kişinin kendi fotoğraflanmış renklerinden doldurulur, güven haritasında 0'dır ve gerçek anatomi değildir.
+- Bilinen kalan kusurlar: 3D üst kapak gerçeğinden biraz derinde, göz küresi yer yer içinden çıkıyor (renk eşleştirmesiyle büyük ölçüde gizlendi, sol gözde birkaç benek kalıyor); kulak önünde (tragus) açık renkli köşeli bir yama; saç kafa yüzeyine boyalıdır, hacmi yoktur.
 - Bu bir görselleştirmedir; tıbbi tanı ya da ameliyat sonucu garantisi değildir.
 
 ## API

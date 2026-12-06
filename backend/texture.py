@@ -637,9 +637,12 @@ def _photo_align(pre, views, images, fpos, fF, fnrm, log=None):
 
 
 EYE_TEX_RES = 512                           # per eye; 0 = eyes keep FLAME's (tiny) eyeball UV in the main texture
+EYE_LID_MATCH = True                        # eyeball texels the photo shows under the lid take the lid's skin colour
+EYE_LID_PX = (2.0, 8.0)                     # ... ramping in over this distance (photo px) from the parsed eye
 
 
-def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, res_eye=EYE_TEX_RES, log=None):
+def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, res_eye=EYE_TEX_RES, log=None,
+                main_tex=None):
     """Own texture for the eyeballs (KeenFace-style separate eye material).
 
     FLAME's eyeballs share one small UV island: the visible part of an eye got ~25 texels across while the
@@ -657,6 +660,13 @@ def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, r
     names = [v.name for v in views]
     eye_ids, stats = [], {}
     gy, gx = np.mgrid[0:res_eye, 0:res_eye]
+    lid_tree = None
+    if main_tex is not None and EYE_LID_MATCH:
+        from scipy.spatial import cKDTree
+        allm = np.zeros(assets.flame.n_verts, bool)
+        allm[np.concatenate([assets.masks["left_eyeball"], assets.masks["right_eyeball"]])] = True
+        skin_v = np.flatnonzero((S @ allm[vi].astype(np.float64)) < 0.001)
+        lid_tree, Rm = cKDTree(fpos[skin_v]), main_tex.shape[0]
     a = 2 * (gx + 0.5) / res_eye - 1                         # disk coordinates, +y up
     b = 1 - 2 * (gy + 0.5) / res_eye
     rr = np.hypot(a, b)
@@ -704,6 +714,28 @@ def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, r
         if pr.get("lab") is not None:
             cl = pr["lab"][np.clip(sv.astype(int), 0, H - 1), np.clip(su.astype(int), 0, W - 1)]
             wet[ty, tx] = np.isin(cl, face_parse.EYES)[ok]
+            if lid_tree is not None:
+                # the 3D lid sits a little deeper than the real one, so the eyeball pokes through it in places
+                # and both surfaces fight for the same pixels: speckles where the two colours differ. An eyeball
+                # texel the photo shows covered by the lid (parser: not eye, margin of lashes kept as eye) is
+                # given the colour the skin texture has right there, so a poke-through looks like the lid.
+                # weight by the distance (photo px) to the nearest pixel the parser calls eye: 0 within
+                # EYE_LID_PX[0] (lashes, the lid margin), 1 from EYE_LID_PX[1] on; a hard cut left steps
+                dpx = cv2.distanceTransform((~np.isin(pr["lab"], face_parse.EYES)).astype(np.uint8), cv2.DIST_L2, 5)
+                wl = np.clip((_sample(dpx, su - 0.5, sv - 0.5) - EYE_LID_PX[0]) / (EYE_LID_PX[1] - EYE_LID_PX[0]), 0, 1)
+                lid = ok & (wl > 0)
+                if lid.any():
+                    dist, nn = lid_tree.query(p[lid], k=4)
+                    wn = 1 / (dist + 2e-4)
+                    wn /= wn.sum(1, keepdims=True)
+                    uvs = sub["uv"].astype(np.float64)[skin_v[nn]]
+                    cs = _sample(main_tex, (uvs[..., 0] * Rm - 0.5).ravel(), ((1 - uvs[..., 1]) * Rm - 0.5).ravel())
+                    lc = (cs.reshape(len(nn), 4, 3) * wn[..., None]).sum(1)
+                    li = lid[ok]
+                    wv = wl[lid][:, None]
+                    out[ty[li], tx[li]] = out[ty[li], tx[li]] * (1 - wv) + lc * wv
+                    stats.setdefault("lid_texels", 0)
+                    stats["lid_texels"] += int(lid.sum())
         else:
             wet[ty, tx] = 1.0
         stats[key] = {"photo": v.name, "texels_photographed": int(ok.sum()), "radius_mm": round(rad * 1000, 1)}
@@ -1298,7 +1330,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
             f"{hair.mean() * 100:.1f}%; photo pixels per texel (median) " + str(regions_ppt))
     if EYE_TEX_RES > 0:
         info["eye_tex"], info["eye_uv"], info["eye_verts"], info["eye_stats"], info["eye_mat"] = eye_texture(
-            assets, views, images, pre, fpos, sub, vi, region_view, gains, log=log)
+            assets, views, images, pre, fpos, sub, vi, region_view, gains, log=log, main_tex=tex)
         if dbg:
             dbg.img("tex_31_eyes", info["eye_tex"], None)
     if dbg:
