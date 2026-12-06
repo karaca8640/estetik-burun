@@ -186,6 +186,18 @@ Dürüst yorum:
 - Bilinen kusur: göz şekli ön fotoğrafa göre oturtulduğu için 3D göz küresi üst kapağın içinden yer yer taşıyor. Orada kapak derisi rengi noktalar halinde görünüyor; eskiden aynı yerde koyu gri bir bant vardı.
 - Ayrıştırıcının "göz" sınıfıyla sınırlamak denendi. Fotoğraflanmış göz dokuselleri 82k'dan 12k'ya düştü ve iris rengi kapaklara yayıldı, bu yüzden kullanılmadı.
 
+#### Malzeme ve görüntüleme (2026-12-06)
+- **Görüntü tabanlı ışık (IBL):**
+  - Görüntüleyici, kendi yazdığımız küçük bir stüdyo ortamını (gri oda, solda üstte yumuşak kutu, sağda şerit, üst ve arka ışık) three.js'in `PMREMGenerator`'ı ile bir kez önceden süzer.
+  - Ten bu ortamı düşük şiddetle alır (0,35), çünkü fotoğraflar kendi gölgelerini zaten taşır. Kornea tam şiddetle alır.
+  - Sonuç: gözdeki sert beyaz parlama noktalarının yerini yumuşak pencere yansıması alır. Ten parlaklığı yönle değişir, tek ve sert bir "plastik" parlama oluşmaz.
+- **Göz malzeme haritası (`eye_mat.png`):**
+  - G kanalı = pürüzlülük, R kanalı = ıslaklık (clearcoat).
+  - Yüz ayrıştırıcının "göz" dediği pikseller ıslak kornea olur (pürüzlülük 0,08 + clearcoat). Göz küresinin fotoğrafta kapak derisi gösteren kısmı (3D kapak gerçeğinden yüksekte kaldığı yerler, bu çekimde fotoğraflanmış göz dokusellerinin %86'sı) ten gibi mat kalır (0,55).
+  - Önce bu bölgeler ıslak malzemeyle parlayıp kapakta beyaz noktalar yapıyordu. Renk değişmez, yalnızca malzeme değişir.
+  - GLB'de göz primitive'i aynı haritayı `metallicRoughnessTexture` olarak taşır.
+- **Normal haritası yine üretilmez:** fotoğraftan gerçek mikro geometri çıkmaz.
+
 #### Neden yoğun fotoğraf hizalaması kapalı? (`USE_PHOTO_ALIGN`)
 Yöntem: her fotoğraf, öne daha yakın komşusuyla hizalanır (90° → 45° → ön). Komşu fotoğraf, oturtulmuş yüzey üzerinden bu fotoğrafın kamerasına taşınır. Aradaki kayma DIS optik akışıyla ölçülür, ileri-geri kontrol edilir, ~6 mm ölçeğinde yumuşatılır ve 8 px ile sınırlanır.
 - **Ölçüm (bırak-birini, aynı 5 fotoğraf):**

@@ -118,7 +118,7 @@ def models():
 
 _FILES = {"viewer.json": "application/json", "texture.jpg": "image/jpeg", "texture.png": "image/png",
           "model.glb": "model/gltf-binary", "model_obj.zip": "application/zip", "confidence.png": "image/png",
-          "roughness.png": "image/png", "eye.png": "image/png"}
+          "roughness.png": "image/png", "eye.png": "image/png", "eye_mat.png": "image/png"}
 
 
 @app.get("/api/models/{mid}/{name}")

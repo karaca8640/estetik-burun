@@ -73,7 +73,8 @@ def main():
         eye_f = (sub["S"] @ eye_v[vi].astype(np.float64)) > 0.999
         eye_tris = np.flatnonzero(eye_f[sub["faces"]].all(1))
         write_glb(out / f"{name}.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=info["roughness"],
-                  eye_faces=eye_tris, eye_tex=info.get("eye_tex"), eye_uv=info.get("eye_uv"))
+                  eye_faces=eye_tris, eye_tex=info.get("eye_tex"), eye_uv=info.get("eye_uv"),
+                  eye_mat=info.get("eye_mat"))
         print(f"{name}: {time.time() - t:.1f}s coverage {info['coverage']}")
 
 

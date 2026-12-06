@@ -25,7 +25,7 @@ EYE_MATERIAL = {"roughnessFactor": 0.06, "metallicFactor": 0.0}      # wet corne
 
 
 def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None, eye_faces=None, eye_tex=None,
-              eye_uv=None):
+              eye_uv=None, eye_mat=None):
     """glTF binary with smooth vertex normals (seam-free) and a PBR material: base colour from the photos,
     metallic 0, roughness per face region (skin / T-zone / lips / eyes / hair) when given.
     tex_bgr None: untextured grey mesh (geometry check). eye_faces: eyeballs as their own primitive; with
@@ -64,7 +64,12 @@ def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None,
         sel = np.zeros(len(faces), bool)
         sel[np.asarray(eye_faces, np.int64)] = True
         eimg = img if eye_tex is None else Image.fromarray(cv2.cvtColor(eye_tex, cv2.COLOR_BGR2RGB))
-        emat = trimesh.visual.material.PBRMaterial(baseColorTexture=eimg, **EYE_MATERIAL)
+        ekw = dict(EYE_MATERIAL)
+        if eye_mat is not None:
+            # glTF metallicRoughness: G = roughness, B = metallic (0); R (wet mask) is ignored by glTF
+            ekw = {"metallicRoughnessTexture": Image.fromarray(cv2.cvtColor(eye_mat, cv2.COLOR_BGR2RGB)),
+                   "roughnessFactor": 1.0, "metallicFactor": 0.0}
+        emat = trimesh.visual.material.PBRMaterial(baseColorTexture=eimg, **ekw)
         scene = trimesh.Scene()
         scene.add_geometry(part(~sel, vis), geom_name="head")
         euv = uv if eye_tex is None or eye_uv is None else eye_uv

@@ -639,6 +639,7 @@ def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, r
     uv_new = sub["uv"].astype(np.float64).copy()
     out = np.zeros((res_eye, 2 * res_eye, 3), np.float32)
     known = np.zeros((res_eye, 2 * res_eye), np.uint8)
+    wet = np.zeros((res_eye, 2 * res_eye), np.float32)        # 1 = the parser sees eye (sclera / iris) there
     names = [v.name for v in views]
     eye_ids, stats = [], {}
     gy, gx = np.mgrid[0:res_eye, 0:res_eye]
@@ -686,12 +687,25 @@ def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, r
         ty, tx = gy[ind][ok], gx[ind][ok] + k * res_eye
         out[ty, tx] = colr[ok]
         known[ty, tx] = 1
+        if pr.get("lab") is not None:
+            cl = pr["lab"][np.clip(sv.astype(int), 0, H - 1), np.clip(su.astype(int), 0, W - 1)]
+            wet[ty, tx] = np.isin(cl, face_parse.EYES)[ok]
+        else:
+            wet[ty, tx] = 1.0
         stats[key] = {"photo": v.name, "texels_photographed": int(ok.sum()), "radius_mm": round(rad * 1000, 1)}
     tex = np.clip(push_pull_fill(out, known), 0, 255).astype(np.uint8)
+    # material map: where the eyeball shows lid skin in the photo (the 3D lid sits higher than the real one,
+    # the eyeball pokes through), a wet cornea material made glints on skin. Wet only where the parser saw eye.
+    w = cv2.GaussianBlur(push_pull_fill(wet[..., None].repeat(3, 2), known)[..., 0], (0, 0), 1.5)
+    w = np.clip((w - 0.3) / 0.4, 0, 1)
+    mat = np.zeros((res_eye, 2 * res_eye, 3), np.uint8)         # BGR: B = metallic 0, G = roughness, R = wet
+    mat[..., 1] = np.clip((0.55 - 0.47 * w) * 255, 0, 255).astype(np.uint8)
+    mat[..., 2] = np.clip(w * 255, 0, 255).astype(np.uint8)
+    stats["wet_fraction_photographed"] = round(float(wet[known > 0].mean()), 2) if known.any() else 0.0
     if log:
         log(f"eye texture {2 * res_eye}x{res_eye}: {stats}")
     ids = np.concatenate(eye_ids) if eye_ids else np.zeros(0, np.int64)
-    return tex, uv_new.astype(np.float32), ids, stats
+    return tex, uv_new.astype(np.float32), ids, stats, mat
 
 
 def combined_atlas(tex, info, uv):
@@ -803,6 +817,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         vis &= cosv > COS_MAX_ANGLE
         if parsing:
             lab_img, _ = face_parse.parse(img, np.asarray(v.pts, np.float64))
+            pre[i]["lab"] = lab_img                           # eye texture: wet (eye) vs dry (lid skin) material
             cl = lab_img[np.clip(sv.astype(int), 0, H - 1), np.clip(su.astype(int), 0, W - 1)]
             CLS[i] = cl
             bad = np.isin(cl, face_parse.NEVER)
@@ -1268,13 +1283,13 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         log(f"texture {res}px: coverage {good.mean() * 100:.1f}% of texels photographed, clothing dropped "
             f"{hair.mean() * 100:.1f}%; photo pixels per texel (median) " + str(regions_ppt))
     if EYE_TEX_RES > 0:
-        info["eye_tex"], info["eye_uv"], info["eye_verts"], info["eye_stats"] = eye_texture(
+        info["eye_tex"], info["eye_uv"], info["eye_verts"], info["eye_stats"], info["eye_mat"] = eye_texture(
             assets, views, images, pre, fpos, sub, vi, region_view, gains, log=log)
         if dbg:
             dbg.img("tex_31_eyes", info["eye_tex"], None)
     if dbg:
         dbg.uv("tex_30_confidence", rs, res, conf)
-        dbg.put("texture", {k: v for k, v in info.items() if k not in ("confidence", "roughness", "eye_tex", "eye_uv", "eye_verts")})
+        dbg.put("texture", {k: v for k, v in info.items() if k not in ("confidence", "roughness", "eye_tex", "eye_uv", "eye_verts", "eye_mat")})
     return tex, info  # BGR
 
 

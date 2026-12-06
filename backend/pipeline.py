@@ -263,8 +263,9 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
     eye_tex, eye_uv = tinfo.get("eye_tex"), tinfo.get("eye_uv")
     if eye_tex is not None:
         cv2.imwrite(str(out / "eye.png"), eye_tex)
+        cv2.imwrite(str(out / "eye_mat.png"), tinfo["eye_mat"])      # G = roughness, R = wet (clearcoat)
     export.write_glb(out / "model.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=tinfo["roughness"],
-                     eye_faces=eye_tris, eye_tex=eye_tex, eye_uv=eye_uv)
+                     eye_faces=eye_tris, eye_tex=eye_tex, eye_uv=eye_uv, eye_mat=tinfo.get("eye_mat"))
     export.write_obj_zip(out / "model_obj.zip", fpos, sub["uv"], sub["faces"], tex)
     S = sub["S"]
     total = time.perf_counter() - t0
@@ -293,7 +294,7 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
         "views": [{"name": v.name, "yaw": round(float(v.yaw), 1)} for v in views],
         "usedVideo": used_video,
         "timings": {k: round(v, 2) for k, v in timings.items()},
-        "texture": {k: v for k, v in tinfo.items() if k not in ("confidence", "roughness", "eye_tex", "eye_uv", "eye_verts")},
+        "texture": {k: v for k, v in tinfo.items() if k not in ("confidence", "roughness", "eye_tex", "eye_uv", "eye_verts", "eye_mat")},
         "warnings": {s: r["warnings"] for s, r in analysed.items() if r["warnings"]},
         "units": "metres (FLAME), editor sliders in mm / degrees",
         "sub": {

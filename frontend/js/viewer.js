@@ -45,6 +45,9 @@ export class Viewer {
     L(0xffffff, 1.2, 0.15, 0.3, -0.9);     // rim / hair light
     L(0xffffff, 0.35, 0, -0.5, 0.2);       // bounce from below
     this.scene.add(this.rig);
+    // image-based lighting: a small studio (soft boxes in a grey room), prefiltered once. Gives the cornea a
+    // window-like reflection and the skin soft, direction-dependent specular instead of one hard highlight.
+    this.envMap = Viewer.studioEnvironment(this.renderer);
     this.mode = 'after';          // after | side | curtain
     this.split = 0.5;
     this.showLines = false;
@@ -58,6 +61,28 @@ export class Viewer {
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
     this.resize();
     requestAnimationFrame(this._loop);
+  }
+
+  static studioEnvironment(renderer) {
+    const env = new THREE.Scene();
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const room = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.18, 0.19), side: THREE.BackSide }));
+    room.scale.set(12, 8, 12);
+    env.add(room);
+    const panel = (r, g, b, w, h, x, y, z) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), side: THREE.DoubleSide }));
+      m.position.set(x, y, z);
+      m.lookAt(0, 0, 0);
+      env.add(m);
+    };
+    panel(6, 6, 6, 3, 2.2, -3.2, 2.2, 3.0);        // key soft box, upper left in front
+    panel(2.5, 2.5, 2.6, 0.8, 3.5, 3.6, 0.6, 1.6);  // fill strip, right
+    panel(3, 3, 3, 3, 3, 0, 3.9, 0);               // top
+    panel(1.5, 1.5, 1.5, 4, 1.5, 0.5, 1.0, -4);    // behind (rim)
+    const pm = new THREE.PMREMGenerator(renderer);
+    const rt = pm.fromScene(env, 0.02);
+    pm.dispose();
+    return rt.texture;
   }
 
   async load(payload, textureUrl) {
@@ -90,6 +115,7 @@ export class Viewer {
     const skin = {
       roughness: 0.58, metalness: 0, specularIntensity: 0.45,
       sheen: 0.12, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff),
+      envMap: this.envMap, envMapIntensity: 0.35,     // low: the photos already carry their own shading
     };
     // per-region roughness from the backend (T-zone / lips oilier, hair matter); older runs have none
     let rough = null;
@@ -100,7 +126,7 @@ export class Viewer {
     this.material = new THREE.MeshPhysicalMaterial({ map: tex, ...skin, ...(rough ? { roughnessMap: rough, roughness: 1.0 } : {}) });
     // eyes: own wet, glossy material (cornea highlight). Newer runs have an own eye texture (eye.png, sampled
     // from the photo at full resolution, own UV for the eyeball vertices); older ones use the main texture.
-    let eyeTex = tex;
+    let eyeTex = tex, eyeMat = null;
     if (sub && sub.eyeVerts && sub.eyeUvs) {
       try {
         eyeTex = await new THREE.TextureLoader().loadAsync(textureUrl.replace(/texture\.(png|jpg)$/, 'eye.png'));
@@ -110,10 +136,19 @@ export class Viewer {
         this.rUv = this.rUv.slice();                    // eye vertices belong to eye triangles only
         for (let j = 0; j < ev.length; j++) { this.rUv[2 * ev[j]] = euv[2 * j]; this.rUv[2 * ev[j] + 1] = euv[2 * j + 1]; }
       } catch (e) { eyeTex = tex; }
+      // G = roughness, R = wet: cornea gloss only where the photo shows eye, lid skin on the eyeball stays dry
+      if (eyeTex !== tex) {
+        try {
+          eyeMat = await new THREE.TextureLoader().loadAsync(textureUrl.replace(/texture\.(png|jpg)$/, 'eye_mat.png'));
+          eyeMat.colorSpace = THREE.NoColorSpace;
+        } catch (e) { eyeMat = null; }
+      }
     }
     this.eyeMaterial = new THREE.MeshPhysicalMaterial({
       map: eyeTex, roughness: 0.12, metalness: 0, specularIntensity: 1.0, ior: 1.376,
+      envMap: this.envMap, envMapIntensity: 1.0,      // the studio's soft boxes reflected in the cornea
       clearcoat: 1.0, clearcoatRoughness: 0.04,
+      ...(eyeMat ? { roughnessMap: eyeMat, roughness: 1.0, clearcoatMap: eyeMat } : {}),
     });
     this.materials = [this.material, this.eyeMaterial];
     // render index buffer: eye triangles moved to the end (one draw group per material); topology unchanged
