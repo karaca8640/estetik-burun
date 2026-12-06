@@ -1,0 +1,11 @@
+# install torch first (CPU build):  pip install torch --index-url https://download.pytorch.org/whl/cpu
+numpy
+scipy
+opencv-python
+mediapipe==0.10.35
+trimesh
+rtree
+fastapi
+uvicorn[standard]
+python-multipart
+pillow

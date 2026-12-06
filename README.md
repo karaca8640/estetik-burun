@@ -1,0 +1,191 @@
+# Fotoğraftan 3D Burun Simülasyonu
+
+Telefonla çekilmiş üç fotoğraftan (ön, sağ çapraz, sol çapraz) kişinin kendisine benzeyen, kendi ten dokusu giydirilmiş bir 3D kafa üretir. Burnu 12 araçla (mm / derece cinsinden) düzenletir ve sonucu 6 standart görünümde, aynı kamerayla, öncesiyle karşılaştırır.
+
+Bütün hesaplar yerel bilgisayarda yapılır. Ekran kartı gerekmez; gerçek fotoğraflarla ölçülen süre işlemcide yaklaşık 25 saniyedir.
+
+## Hızlı başlangıç (Windows)
+
+```powershell
+cd C:\Desktop\hackathon\nosesim
+python -m venv .venv
+.\.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\run.bat
+```
+
+Tarayıcıda **http://localhost:8000** adresini açın.
+
+`models/` klasöründe şu dosyalar bulunmalıdır:
+- `flame2023_Open.pkl`: FLAME 2023 Open, flame.is.tue.mpg.de adresinden kayıtla indirilir.
+- `face_landmarker.task`: MediaPipe yüz noktası modeli.
+
+`data/` klasöründeki varlıklar `tools/` altındaki betiklerle yeniden üretilebilir (aşağıya bakın).
+
+### Gereken donanım
+- Geliştirme ve test ortamı: Intel i5-10300H (4 çekirdek), 8 GB RAM, GTX 1650 Ti. Ekran kartı yalnızca tarayıcıdaki 3D görüntüleme için (WebGL) kullanılır.
+- Model üretimi tamamen işlemcide çalışır (PyTorch CPU).
+
+## Akış
+
+```
+3 fotoğraf (+ isteğe bağlı profil fotoğrafları / video)
+  │
+  ├─ 1. Kontrol      MediaPipe Face Landmarker → 478 nokta, bulanıklık, ışık, poz (yaw), ifade
+  │                   uygunsuz fotoğrafta teknik olmayan Türkçe uyarı
+  ├─ 2. Kamera       her görüş için OpenCV PnP (ortalama kafa ile)
+  ├─ 3. Şekil        FLAME 2023 Open: 150 kimlik + 40 ifade katsayısı ve tüm görüşlerin pozları
+  │                   birlikte optimize edilir (PyTorch, CPU); her nokta her kameraya yeniden izdüşürülür,
+  │                   görünmeyen noktalar ağırlıksız, burun noktaları ağırlıklı
+  ├─ 3b. Yüz        göz kapakları, kaşlar ve çene hattı için serbest köşe inceltmesi (yumuşak sınırlı,
+  │                   göz küreleri sabit, dudaklar FLAME ifadesinde kalır); katlanma koruması: ters dönen
+  │                   üçgen olursa köşe kaydırmaları yarıya indirilir, yüz FLAME ortalamasına değil fotoğrafa oturur
+  │                   (ölçüm: `tests/fit_fidelity.py`, bölge başına piksel hatası)
+  │                   isteğe bağlı göz kapağı şekilleri (`data/eyelids/`, varsa): her göz için kapak kapanıklığı
+  │                   serbest inceltmeden SONRA, son yüz üzerinde ayrıca aranır; hedef göz açıklığıdır (üst–alt
+  │                   kapak arası, 3 noktada). En önden fotoğraf 4 kat ağırlıklıdır, çünkü göz dokusu oradan
+  │                   alınır ve kapak ile doku aynı fotoğrafı anlatır. Kapağı 4'ten fazla üçgen katlayan
+  │                   değerler atlanır. İnce kapak üçgenleri serbest inceltmede katlanıyordu, koruma da
+  │                   kaydırmaların yarısını geri alıyordu; bu yüzden serbest aşamada yalnız göz köşeleri çeker.
+  │                   Fotoğraflarda göz açıklığı belirgin farklıysa (gülümseme, kısma) kullanıcı uyarılır.
+  ├─ 4. Burun        kişiye özgü burun: burun bölgesindeki köşelere serbest öteleme,
+  │                   Laplace düzgünlüğüyle (şablonun ortalama burnu yerine kişinin burnu)
+  ├─ 5. Doku         (ayrıntı: "Doku hattı" bölümü) dokuseller ekranda/GLB'de gösterilen yoğun ağın
+  │                   yüzeyine yerleşir; her fotoğrafta tam çözünürlükte derinlik tamponu ve örtme kenarları;
+  │                   landmark hizalama alanı; yüz başına en iyi fotoğraf (MRF), fotometrik aykırı eleme,
+  │                   pozlama kazancı, iki bantlı dikiş; görülmeyen bölgeler doldurulur ve güven haritasında 0
+  ├─ 5b. Yoğun ağ    butterfly alt bölümleme (5k → 20k köşe) sabit doğrusal harita olarak; tarayıcıda
+  │                   her kaydırıcı hareketinde yeniden hesaplanır, özgün köşeler yerinde kalır (mm birebir)
+  │                   + boyun/omuz büstü
+  ├─ 6. Anatomi      nasion, rhinion, pronasale, subnasale, kanat tabanı, uç noktaları… (köşe indeksleri)
+  └─ 7. Çıktı        GLB, OBJ+MTL+PNG, görüntüleyici verisi
+Tarayıcı (Three.js)
+  ├─ burun araçları  her araç önceden tanımlı bölgeyi yumuşak geçişle deforme eder (frontend/js/tools.js)
+  ├─ karşılaştırma   6 sabit kamera (buruna yakın ya da tüm yüz), yan yana ve perde; "Değişimi işaretle":
+  │                   eklenen hacim turuncu, alınan hacim mavi (0,35 mm üstü, derinlik testiyle);
+  │                   ölçüm çizgileri, mm fark haritası, pafta (PNG)
+  └─ dışa aktarma    orijinal GLB / OBJ, düzenlenmiş GLB, değişiklik JSON'u
+```
+
+### Doku hattı (fotoğraftan UV dokusuna)
+Yöntem, mvs-texturing'in (Waechter, Moehrle, Goesele: *Let There Be Color!*, ECCV 2014, BSD-3) adımlarını izler. Kod kopyalanmamıştır, algoritmalar yeniden yazılmıştır. openMVS (AGPL-3) ve NextFace (GPL-3) yalnızca okunmuştur. FFHQ-UV (MIT) başka kişilerin dokularından oluşur, bu yüzden kullanılmaz: hastaya başkasının dokusu aktarılmaz.
+
+1. **Doku yüzeyi = görünen yüzey.** Dokuseller, GLB'de ve görüntüleyicide gösterilen butterfly yoğun ağın üzerine yerleştirilir. Kaba ağ ile yoğun ağ aynı UV'de dudakta 28 mm'ye, kulakta 8 mm'ye kadar ayrışıyordu; çift kenarın ve dudak bozulmasının ana nedeni buydu. FLAME UV'sinde dudak/bıyık ağız içiyle örtüşür; örtüşen dokusel dış yüzeye verilir.
+2. **Görünürlük.** Her fotoğraf için yoğun ağın tam çözünürlüklü derinlik tamponu çıkarılır (OpenCV, ressam algoritması). Eski z-buffer 700 px'te çalışıyordu ve 60 kat yavaştı. Bir derinlik sıçramasının arkada kalan tarafı (burun ucunun arkasındaki yanak/dudak, kulak kenarının arkası) 3 px boyunca güvenilmez sayılır, çünkü 1 px'lik bir kayma oraya öndeki yüzeyin rengini boyardı. Arka plan GrabCut ile ayrılır. 75°'den eğik bakış kullanılmaz.
+3. **Hizalama alanı.** Oturtulmuş kafa her fotoğrafa birkaç piksel hatayla oturur. Her fotoğrafta görünen iç yüz noktaları (göz, kaş, burun, dudak; siluete bağlı çene hattı hariç), örnekleme konumunu σ≈12 mm'lik yumuşak bir alanla düzeltir. Bu alan noktalardan uzakta sıfıra iner. Gözün ve dudağın fotoğraftaki çizgisi modeldeki yerine oturur. Geometri değişmez.
+4. **Yüz başına tek fotoğraf.** Her yoğun üçgen için her fotoğrafın kalitesi hesaplanır: dik bakış², √çözünürlük, görüntü gradyanı (GMI benzeri, keskinlik) ve o bölgedeki landmark uyumu. En az 3 fotoğrafın gördüğü yüzlerde rengi diğerlerinden ayrılan fotoğraf atılır (fotometrik aykırı: saç, parlama, kayma). Seçim Potts MRF ile yapılır (ICM, λ=0,8), böylece yamalar parçalanmaz. Fotoğraflar ortalanmaz; ayrıntı tek fotoğraftan, keskin gelir. Gözler (çevresindeki 10 mm dahil) ve ağız, kişinin içine baktığı en önden fotoğraftan alınır; çapraz fotoğrafın irisi 3D kafada yana bakar.
+5. **Pozlama ve dikiş.** Fotoğraf başına kanal kazancı, örtüşen tüm fotoğraf çiftleri üzerinde en küçük kareler ile bulunur (ön fotoğraf = 1). Dikişte alçak bant (~1 cm ölçeğinde renk/ışık) bir fotoğraftan diğerine ~1,5 cm içinde geçer. İnce ayrıntı ise yalnızca ~3 mm içinde geçer: sert bir geçiş, birkaç piksel kaymayla göz kapağı ve burun sırtı çizgilerini basamaklı yırtıklara bölüyordu. Dikişten uzakta dokusel tam olarak kendi fotoğrafının rengidir. Waechter'in küresel dikiş eşitlemesi de uygulanmıştır (`SEAM_MODE="leveling"`). Kafa ışığa göre döndüğü için gölgeler fotoğraftan fotoğrafa değişir; köşe başına tek bir renk farkı bunu tam kapatamaz, bu yüzden varsayılan iki bantlı geçiştir.
+6. **Doldurma ve güven haritası.** Hiçbir fotoğrafta görünmeyen dokuseller saç/ten/kulak kurallarıyla doldurulur ve `confidence.png`'de 0'dır. 255, dik ve keskin görülmüş, düzeltme gerektirmemiş demektir.
+7. **Malzeme.** GLB'de dikişsiz yumuşak köşe normalleri vardır (aynı FLAME köşesinin UV kopyaları aynı normali alır). Malzeme PBR'dir: metalik 0, bölgeye göre pürüzlülük haritası (ten 0,55, T bölgesi 0,45, dudak 0,40, göz 0,08, saç 0,75). Normal haritası **üretilmez**: fotoğraflardan gerçek mikro-geometri çıkmaz, dokudan türetilmiş bir normal haritası uydurma ayrıntı olurdu. Specular, glTF varsayılanında kalır (F0 = 0,04, tene yakın).
+8. **4096 seçeneği** (`tex_res=4096` ya da `NOSESIM_TEX_RES=4096`). Her dokusel yine doğrudan fotoğraftan örneklenir; büyütme yapılmaz. Ancak fotoğraflar sınırlıdır. Bu çekimde (1080×1920 fotoğraflar) 2048 dokuda yüz için dokusel başına 0,5–0,7 fotoğraf pikseli düşüyor (`viewer.json → texture.photo_px_per_texel`); doku zaten fotoğraftan daha yoğun. 4096 bu sayıyı yarıya indirir (yüz 0,26): dosya 4 kat büyür, süre ~160 s olur (1 dakika sınırını aşar), **gerçek ayrıntı artmaz**. Daha fazla ayrıntı için yüz kadrajı doldurmalı ya da daha yüksek çözünürlüklü/yakın çekim yapılmalıdır.
+9. **Hata ayıklama çıktıları** (`debug=true` ya da `NOSESIM_DEBUG=1`), `data/runs/<id>/debug/` altına yazılır:
+   - orijinal ve ön işlenmiş fotoğraflar;
+   - landmark kaplaması (algılanan yeşil, model kırmızı);
+   - kamera yeniden izdüşümü (fotoğraf | render | anahat);
+   - fotoğraf başına UV izdüşümü, görünürlük maskesi ve örtme kenarları;
+   - seçilen fotoğraf haritası;
+   - birleştirme öncesi (kontrolsüz ortalama, karşılaştırma için) ve sonrası doku;
+   - güven haritası, son doku, dokusuz ağ (`mesh_untextured.glb`);
+   - `report.json`: K, R, t, kamera merkezi, yaw/pitch/roll, odak uzaklığının kaynağı, bölge başına landmark hatası, hizalama, fotoğraf payları, süreler.
+
+   Bunlar kişisel veridir: işi bitince klasörle birlikte silinmelidir.
+
+#### Ölçüm (aynı 5 fotoğraf, `tests/texture_eval.py --loo`)
+Doku, GLB'deki yoğun ağ üzerinde her fotoğrafın kamerasından render edilir ve fotoğrafla karşılaştırılır. "Bırak-birini" testinde karşılaştırılan fotoğraf dokuya katılmaz. Geometri iki yöntemde bit bit aynıdır.
+
+| Ölçü (ortalama) | Önce | Sonra |
+|---|---|---|
+| Doku–geometri tutarlılığı, dudak (render üzerindeki MediaPipe noktaları ↔ modelin noktaları, % göz arası; bırak-birini) | 3,72 | **2,80** |
+| aynı, burun (bırak-birini) | 2,93 | **2,30** |
+| aynı, göz (tüm fotoğraflarla / bırak-birini) | 2,75 / 2,59 | **2,31** / 2,73 |
+| Renk farkı ΔE, yüz (bırak-birini) | 10,52 | 10,58 (aynı) |
+| Doku süresi / toplam süre | 35,6 s / 45,8 s | **29 s / 39 s** |
+
+- Gözle görülen düzelmeler:
+  - burun deliği yansıma hatası (parlak kenar, sütunda çizgi) yok;
+  - göz kapağındaki leke ve yana bakan iris yok;
+  - dudak çizgisinde kırık yok;
+  - alındaki parçalı yamalar yok;
+  - kulakta çift kenar yok.
+- Dürüst sınırlar:
+  - Kulağın iç kıvrımları biraz daha yumuşak (gradyan enerjisi 0,92 → 0,64).
+  - Burun altındaki (kolumella) küçük bölge hiçbir fotoğrafta iyi görünmediği için doldurulur.
+  - Yakanın alt boyunda ince koyu izleri kalabilir.
+  - "Ezik göz" izleniminin kaynağı fotoğraflar arasındaki ifade farkıydı. Ön fotoğrafta gözler çaprazlardakinden ~%18 daha kısıktı ve tek geometri ikisinin arasında kalıyordu. Göz şekli artık ön fotoğrafa göre oturtuluyor: ön fotoğrafta göz noktası hatası %2,33'ten %2,04'e indi; kaş, dudak, çene ve burun değişmedi. Çapraz fotoğraflarda göz hatası buna karşılık %2,3–2,5'ten %2,9–3,4'e çıkar, çünkü oradaki gözler gerçekten daha açık. Uygulama bu durumda fotoğrafları aynı rahat bakışla yeniden çekmeyi önerir.
+
+### Burnun kişiye özgü olmasını nasıl sağlıyoruz?
+1. Tek bir fotoğraf yerine **üç görüş birlikte** kullanılır. Çapraz görüşler burun sırtını ve ucunu profile yakın gösterdiği için derinlik bilgisi gelir.
+2. Burun noktaları kayıp fonksiyonunda **3 kat**, ince ayar aşamasında **6 kat** ağırlıklıdır.
+3. FLAME'in istatistiksel uzayı yetmediğinde, **burun bölgesindeki köşeler serbestçe ötelenir** (Laplace düzgünlüğüyle). Böylece model, şablonun ortalama burnunda kalmaz.
+4. Sentetik test (`tests/synthetic_fit.py`): burun yüzeyi hatası ortalama şablonda 2–4 mm, oturtmadan sonra **0,4–0,7 mm**.
+
+### Kaydırıcıdaki mm değerinin modelde doğru uygulandığını nasıl kontrol ediyoruz?
+`node tests/verify_tools.mjs data/runs/<id>/viewer.json` her aracı en düşük ve en yüksek değerine getirir. Değişikliği aracın kontrol noktasında ölçer (örneğin kemer için rhinion'un sırt normali yönündeki yer değiştirmesi, uç dönüşü için pivot etrafındaki açı). Ayrıca simetriyi ve UV dikişlerinde açılma olmadığını kontrol eder.
+
+Son sonuç: 12 aracın hepsi, ±0,01 mm / ±0,01° içinde.
+
+`node tests/verify_deform.mjs data/runs/<id>/viewer.json` tarayıcıdaki yoğun ağ üzerinde şunları sınar:
+- burun maskesi dışındaki köşeler tüm araçlar uçtayken hiç hareket etmez (tolerans 1e-9 m; float32 kopya olduğu için sonuç tam 0);
+- sıfırlama sonucu baseline ile bit bit aynıdır;
+- 200 rastgele kaydırıcı hareketinden sonra aynı değerlere dönünce birikimli kayma 0'dır (değerler her zaman orijinal geometriye uygulanır);
+- köşe / UV / indeks sayıları değişmez;
+- tüm araçlar en düşük / en yüksek değerdeyken ve tek tek uç değerlerde ters dönen ya da çöken üçgen yoktur.
+
+Model FLAME'in metrik ölçeğindedir (metre); kaydırıcılar mm cinsinden bu ölçeğe uygulanır.
+
+### Araç davranışı
+- Her araç kendi bölgesinde tam etkiyle çalışır, sonra kosinüs eğrisiyle yumuşakça sıfıra iner. Burun maskesinin dışına geodezik mesafeyle 10 mm'lik yumuşak bir geçiş vardır. Bu yüzden basamak, yırtılma ya da delik oluşmaz.
+- Genişlik araçları (uç, kanat tabanı, sırt, kanat açıklığı) iki tarafı eşit etkiler: her taraf s/2 kadar hareket eder. Eğrilik düzeltme bu kuralın dışındadır.
+- Uç kalkıklığı aracı, uç bölgesini subnasale'nin arkasındaki enine bir eksen etrafında gerçekten döndürür. Burun–dudak açısı bu dönüşle değişir.
+- Normaller FLAME topolojisi üzerinde hesaplandığı için UV dikişlerinde gölge kırığı görünmez.
+
+## Kullanılan modeller ve lisanslar
+
+| Bileşen | Kullanım | Lisans |
+|---|---|---|
+| FLAME 2023 Open (`flame2023_Open.pkl`) | kafa şablonu, şekil ve ifade uzayı | **CC-BY-4.0** (ticari kullanım serbest, atıf gerekli) |
+| MediaPipe Face Landmarker (`face_landmarker.task`) | 478 yüz noktası | Apache-2.0 |
+| MediaPipe standart yüz ağı | MediaPipe ↔ FLAME eşlemesi için | Apache-2.0 |
+| PyTorch (CPU), NumPy, SciPy, OpenCV, trimesh, FastAPI, Pillow | hesaplama ve sunucu | BSD / MIT / Apache-2.0 |
+| Three.js r170 | 3D görüntüleme ve GLB dışa aktarma | MIT |
+| Göz kapağı şekilleri (`data/eyelids/*.npy`, STFR deposundan) | isteğe bağlı: kapak kapanıklığı | **© MPG, yalnızca ticari olmayan araştırma** (`data/eyelids/KAYNAK.txt`) |
+
+**Göz kapağı şekilleri dışında ticari kullanıma izin vermeyen bileşen kullanılmamıştır.** Göz kapağı dosyaları
+isteğe bağlıdır: `data/eyelids/` klasörü silinirse uygulama onlarsız çalışır (gözler biraz daha açık görünür);
+ticari kullanımdan önce bu klasör kaldırılmalıdır.
+- FLAME 2020/2023 (ticari olmayan sürümler), FLAME'in hazır doku verisi (CC BY-NC-SA), DECA ve MICA ağırlıkları **kullanılmaz**.
+- Doku tamamen kişinin kendi fotoğraflarından gelir.
+
+### Yeniden üretilebilir varlıklar (`data/`)
+`mediapipe_embedding_open.npz`, `region_masks_open.npz` ve `uv_layout_open.npz` dosyaları yalnızca FLAME 2023 Open geometrisi ve MediaPipe standart yüz ağından üretilir. Bunun için açık kaynak *Humanoid-Face-3D* projesindeki `build_clean_assets.py` ve `build_clean_uv.py` çevrimdışı araç olarak kullanılmıştır (NumPy 2 için küçük bir düzeltmeyle). Bu araçlar MediaPipe'ı FLAME'e kaydeder ve LSCM ile UV açar.
+
+Uygulamanın çekirdek akışı (oturtma, burun ince ayarı, doku, araçlar, arayüz) bu yarışma süresince yazılmıştır.
+
+## Kişisel verilerin korunması
+- Fotoğraflar yalnızca yerel sunucuda, bellekte işlenir; diske ve internete yazılmaz. Video geçici klasörde tutulur ve işlem bitince silinir.
+- Diskte yalnızca üretilen model (`data/runs/<id>/`) kalır. `DELETE /api/models/<id>` ya da klasörü silmek yeterlidir; etkinlik sonunda `data/runs` tamamen silinir.
+- Dış servis, bulut ya da ücretli API kullanılmaz.
+
+## Sınırlar
+- Mutlak ölçek, FLAME'in istatistiksel kafa boyutundan gelir; kişinin gerçek ölçüsüne kalibre edilmez. İris çapı (yaklaşık 11,7 mm) ile kalibrasyon ileri çalışmadır.
+- Saç dokuda korunur ama FLAME'in saç hacmi yoktur: saç kafa yüzeyine boyanmış gibi görünür. Başın tepesi ve arkası fotoğraflarda görünmediği için saç rengiyle tahmini doldurulur.
+- Önce ve sonra aynı doku ve aynı yüz geometrisini kullanır; yalnızca burun maskesi içindeki köşeler hareket eder (`verify_deform.mjs`).
+- Işık temizleme yapılmaz: ten rengi ve gölgeler fotoğraftaki gibidir (keskin düşen gölgeler, ör. burun altı, dokuda kalır).
+- Doku ayrıntısı fotoğrafların çözünürlüğüyle sınırlıdır (bkz. "4096 seçeneği").
+- Bu bir görselleştirmedir; tıbbi tanı ya da ameliyat sonucu garantisi değildir.
+
+## API
+| Yol | Açıklama |
+|---|---|
+| `POST /api/check` | tek fotoğraf kontrolü (slot + dosya) → hata, uyarı, yaw |
+| `POST /api/reconstruct` | `front`, `right45`, `left45` (+ `right90`, `left90`, `video`; isteğe bağlı `tex_res`=2048/4096, `debug`=true) → iş kimliği |
+| `GET /api/jobs/<id>` | ilerleme, adım, geçen süre, sonuç |
+| `GET /api/models/<id>/model.glb` · `model_obj.zip` · `texture.png` · `confidence.png` · `viewer.json` | çıktılar |
+
+## Komut satırından
+```powershell
+.\.venv\Scripts\python tests\run_pipeline.py on.jpg sag45.jpg sol45.jpg --video video.mp4
+node tests\verify_tools.mjs data\runs\<id>\viewer.json
+node tests\verify_deform.mjs data\runs\<id>\viewer.json
+.\.venv\Scripts\python tests\synthetic_fit.py 0
+```

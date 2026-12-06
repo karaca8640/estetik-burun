@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fotoğraftan 3D Burun Simülasyonu</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path d="M13 4c2 6 3 11 9 16 2 2 1 5-2 5h-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="25" r="2" fill="currentColor"/></svg>
+      <span>Burun Simülasyonu <b>3D</b></span>
+    </div>
+    <nav class="steps" aria-label="Adımlar">
+      <button class="step active" data-screen="upload"><i>1</i> Fotoğraflar</button>
+      <button class="step" data-screen="editor" disabled><i>2</i> Düzenle ve karşılaştır</button>
+    </nav>
+    <div class="timer" id="timerBadge" hidden title="Fotoğraflar yüklendiği andan düzenlenebilir model ekranda görünene kadar geçen süre">
+      <span>Yüklemeden modele</span><b id="timerValue">–</b>
+    </div>
+  </header>
+
+  <!-- ============ 1. YÜKLEME ============ -->
+  <main id="screen-upload" class="screen upload">
+    <section class="upload-main">
+      <h1>Fotoğrafları yükleyin</h1>
+      <p class="lead">Üç fotoğraf yeterli: önden, sağ çaprazdan ve sol çaprazdan. Profil fotoğrafları ve kısa video isteğe bağlıdır, sonucu iyileştirir.</p>
+      <div class="slots required" id="slotsRequired"></div>
+      <h2 class="optional-title">İsteğe bağlı</h2>
+      <div class="slots optional" id="slotsOptional"></div>
+      <div class="actions">
+        <button class="btn primary big" id="btnBuild" disabled>3D modeli oluştur</button>
+        <span class="hint" id="buildHint">Henüz fotoğraf yüklenmedi.</span>
+      </div>
+    </section>
+    <aside class="tips">
+      <h3>Çekim önerileri</h3>
+      <ul>
+        <li>İyi ve eşit ışık; yüzün bir tarafı karanlık kalmasın.</li>
+        <li>Nötr ifade, ağız kapalı.</li>
+        <li>Alın açık, gözlük yok.</li>
+        <li>Yüz kadrajın büyük bölümünü kaplasın.</li>
+        <li>Çaprazlarda başınızı yaklaşık 45° çevirin, telefonu oynatmayın.</li>
+        <li>Video: 5–10 saniyede başınızı sağdan sola yavaşça çevirin.</li>
+      </ul>
+      <p class="privacy">Fotoğraflar yalnızca bu bilgisayarda işlenir; internete gönderilmez ve saklanmaz.</p>
+      <div id="recent" class="recent"></div>
+    </aside>
+  </main>
+
+  <!-- ============ 2. DÜZENLEME ============ -->
+  <main id="screen-editor" class="screen editor" hidden>
+    <aside class="panel tools-panel">
+      <div class="panel-head">
+        <h2>Burun araçları</h2>
+        <div class="row-btns">
+          <button class="btn ghost" id="btnUndo" title="Geri al (Ctrl+Z)">↶ Geri al</button>
+          <button class="btn ghost" id="btnRedo" title="Yinele (Ctrl+Y)">↷</button>
+          <button class="btn ghost" id="btnReset">Sıfırla</button>
+        </div>
+      </div>
+      <div id="toolsBasic" class="tools"></div>
+      <details class="extra" open>
+        <summary>Ek araçlar</summary>
+        <div id="toolsExtra" class="tools"></div>
+      </details>
+    </aside>
+
+    <section class="stage">
+      <div class="stage-bar">
+        <div class="seg" id="viewBtns" role="group" aria-label="Standart görünümler"></div>
+        <div class="seg" id="modeBtns" role="group" aria-label="Karşılaştırma">
+          <button data-mode="after" class="on">Sonrası</button>
+          <button data-mode="side">Yan yana</button>
+          <button data-mode="curtain">Perde</button>
+        </div>
+      </div>
+      <div class="viewport" id="viewport">
+        <canvas id="canvas"></canvas>
+        <div class="tag tag-left" id="tagLeft">ÖNCESİ</div>
+        <div class="tag tag-right" id="tagRight">SONRASI</div>
+        <div class="curtain" id="curtain" hidden><div class="curtain-handle">⇔</div></div>
+        <div class="legend" id="legend" hidden>
+          <span>Fark (mm)</span>
+          <div class="bar"></div>
+          <div class="ticks"><span>−3 içeri</span><span>0</span><span>+3 dışarı</span></div>
+          <div id="maxDiff"></div>
+        </div>
+        <div class="loading" id="loading" hidden>
+          <div class="spinner"></div>
+          <div id="loadingStep">Model hazırlanıyor</div>
+          <div class="progress"><div id="loadingBar"></div></div>
+          <div class="elapsed" id="loadingElapsed">0,0 sn</div>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <label class="switch"><input type="checkbox" id="chkLines" /> Ölçüm çizgileri</label>
+        <label class="switch"><input type="checkbox" id="chkHeat" /> Fark haritası</label>
+        <label class="switch" title="Sonrası görünümünde öncesine göre eklenen (turuncu) ve alınan (mavi) hacmi gösterir"><input type="checkbox" id="chkGhost" checked /> Değişimi işaretle</label>
+        <label class="switch" title="Kamerayı buruna yaklaştırır"><input type="checkbox" id="chkClose" checked /> Buruna yakın</label>
+        <span class="foot-hint">Sürükleyerek döndürün · tekerlekle yakınlaştırın · sağ tıkla kaydırın</span>
+      </div>
+    </section>
+
+    <aside class="panel side-panel">
+      <h2>Ölçümler</h2>
+      <table class="measures" id="measures"></table>
+      <h2>Değişiklikler</h2>
+      <ul class="changes" id="changes"><li class="empty">Henüz değişiklik yok.</li></ul>
+      <h2>Dışa aktar</h2>
+      <div class="exports">
+        <a class="btn" id="dlGlb" download>Orijinal model (GLB)</a>
+        <a class="btn" id="dlObj" download>Orijinal model (OBJ + doku)</a>
+        <button class="btn" id="dlJson">Değişiklik listesi (JSON)</button>
+        <button class="btn" id="dlEdited">Düzenlenmiş model (GLB)</button>
+        <button class="btn primary" id="dlSheet">Pafta: 6 görünüm (PNG)</button>
+      </div>
+      <p class="disclaimer">Bu bir görselleştirmedir; tıbbi tanı ya da ameliyat sonucu garantisi değildir.</p>
+    </aside>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+data/runs/
+data/uv_raster_*.npz
+models/*.pkl
+*.pyc
+.claude/settings.local.json
+data/eyelids/
+*.glb

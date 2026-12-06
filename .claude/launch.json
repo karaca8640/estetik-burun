@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "nosesim",
+      "runtimeExecutable": "C:\\Desktop\\hackathon\\nosesim\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "8000"],
+      "cwd": "C:\\Desktop\\hackathon\\nosesim",
+      "port": 8000
+    }
+  ]
+}
