@@ -13,13 +13,17 @@ mvs-texturing, BSD-3; re-implemented here, no code copied):
  5. exposure gains per photo (least squares over overlaps) and global seam levelling: a smooth per-vertex
     colour offset per photo makes both sides of every seam agree without blurring anything
  6. unseen texels are filled (hair / skin / ear rules) and get confidence 0 in the confidence map
+ Face parsing (BiSeNet, face_parse.py) labels every photo pixel (skin, hair, ear, eye, lip, neck, cloth,
+ background): a texel never takes background / clothing pixels, only ear texels take ear pixels, ear texels
+ never take hair, and a photo whose label (hair vs skin) disagrees with the other photos on a face is not
+ used there (misregistration at the hairline). Hair / skin on the scalp comes from these labels.
 """
 from __future__ import annotations
 
 import cv2
 import numpy as np
 
-from . import subdiv
+from . import face_parse, subdiv
 from .assets import DATA
 from .debug import VIEW_COLOURS, Debug
 from .raster import face_id_buffer, pixel_bary, raster_uv_fast
@@ -30,6 +34,11 @@ EDGE_JUMP = 0.010                           # m: depth jump marking an occlusion
 EDGE_RADIUS = 3                             # px around it not trusted (registration error of a few px)
 USE_WARP = True                             # landmark alignment field (False: for ablation tests)
 SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. global seam levelling)
+SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
+HAIR_BLEND_BEST = 0.04                      # parsed hair seen worse than this fades into the hair fill
+HAIR_GRAZING_MIN = 0.015                    # head-on-ness (W_old) down to which parsed hair is kept
+USE_PARSING = True                          # face parsing gates which photo pixels a texel may take
+                                            # (False: colour heuristics only, for A/B tests)
 
 
 def _project(P, R, t, K):
@@ -253,6 +262,20 @@ def _seam_leveling(sub, fpos, lab, views, images, gains, nv, log):
     return keys, g
 
 
+
+def _pinna_v(assets, verts, root_m=0.0):
+    """Vertex mask of the ear pinnae (helix, concha, lobe; not the scalp patch the FLAME ear region also
+    covers), optionally grown by root_m metres over the head (the ear root)."""
+    m = assets.masks
+    idx = np.concatenate([m.get("left_pinna", m["left_ear"]), m.get("right_pinna", m["right_ear"])])
+    v = np.zeros(len(verts), bool)
+    v[idx] = True
+    if root_m > 0:
+        from scipy.spatial import cKDTree
+        d, _ = cKDTree(verts[idx]).query(verts, distance_upper_bound=root_m)
+        v |= np.isfinite(d)
+    return v
+
 def _fill_3d(assets, verts, P, pf, col, good, src=None, feather_holes=None, feather=0.012, prior_map=None, grain=False, only=None):
     """Colour unseen texels from their nearest photographed neighbours in 3D (not in UV space,
     so UV island seams stay invisible). Very far regions fade to a hair / skin prior.
@@ -263,9 +286,7 @@ def _fill_3d(assets, verts, P, pf, col, good, src=None, feather_holes=None, feat
     from scipy.spatial import cKDTree
     rng = np.random.default_rng(0)
     m = assets.masks
-    ear_v = np.zeros(len(verts), bool)
-    ear_v[np.concatenate([m["left_ear"], m["right_ear"]])] = True
-    ear_t = ear_v[assets.flame.faces[pf]].any(1)
+    ear_t = _pinna_v(assets, verts)[assets.flame.faces[pf]].any(1)
     base = good if src is None else (good & src)
     if base.sum() < 300:
         base = good
@@ -500,12 +521,18 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     W_old = np.zeros((nv, T), np.float32)       # head-on-ness weight (old semantics, for the fill rules)
     VIS = np.zeros((nv, T), bool)
     Q = np.zeros((nFf, nv))                     # per face and photo: quality (GMI-like)
+    Qpre = np.zeros((nFf, nv))                  # the same before the parsing rejection
     visf = np.zeros((nFf, nv))
     colf = np.zeros((nFf, nv, 3))               # mean colour of the face in each photo
     cosf = np.zeros((nFf, nv))
     pix_per_m = np.zeros((nv, T), np.float32)   # photo pixels per metre of surface at the texel
     proj = []
     warp_stats = {}
+    parsing = USE_PARSING and face_parse.available()
+    CLS = np.zeros((nv, T), np.uint8)           # parsed class of the photo pixel each texel lands on
+    sem_drop = {}
+    ear_t = _pinna_v(assets, verts, 0.005)[Fc[pf]].any(1)      # the pinna and the skin at its root
+    ear_strict = _pinna_v(assets, verts)[Fc[pf]].all(1)        # the pinna itself
     from .flame import vertex_normals
     vn_c = vertex_normals(verts, Fc)
     for i, (v, img) in enumerate(zip(views, images)):
@@ -547,6 +574,20 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         d = -pc / np.linalg.norm(pc, axis=1, keepdims=True)
         cosv = ((N @ R.T) * d).sum(1)
         vis &= cosv > COS_MAX_ANGLE
+        if parsing:
+            lab_img, _ = face_parse.parse(img, np.asarray(v.pts, np.float64))
+            cl = lab_img[np.clip(sv.astype(int), 0, H - 1), np.clip(su.astype(int), 0, W - 1)]
+            CLS[i] = cl
+            bad = np.isin(cl, face_parse.NEVER)
+            bad |= np.isin(cl, face_parse.EARS) & ~ear_t                      # ear rim painted on the head
+            bad |= ear_strict & np.isin(cl, face_parse.HAIR + face_parse.EYES + face_parse.LIPS)
+            sem_drop[v.name] = int((vis & bad).sum())
+            vis_pre = vis.copy()
+            vis &= ~bad
+            if dbg:
+                dbg.img(f"tex_05_parsing_{v.name}", face_parse.overlay(img, lab_img))
+        if not parsing:
+            vis_pre = vis
         VIS[i] = vis
         W_old[i] = np.clip((cosv - 0.25) / 0.75, 0, 1) ** 2.5 * vis * v.weight
         ppm = v.K[0, 0] / np.maximum(uvz[:, 2], 1e-3)
@@ -559,8 +600,10 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         # sharpness (image gradient, as GMI) and how well this photo's landmarks agreed with the model here
         reg_mm = np.hypot(du, dv) * uvz[:, 2] / v.K[0, 0] * 1000
         cosn = np.clip((cosv - COS_MAX_ANGLE) / (1 - COS_MAX_ANGLE), 0, 1)
-        q = cosn ** 2 * np.sqrt(ppm) * (g + 2.0) ** 0.25 / (1 + (reg_mm / 3.0) ** 2) * vis * v.weight
+        q_all = cosn ** 2 * np.sqrt(ppm) * (g + 2.0) ** 0.25 / (1 + (reg_mm / 3.0) ** 2) * v.weight
+        q = q_all * vis
         Q[:, i] = np.bincount(tf, q, nFf) / tpf
+        Qpre[:, i] = np.bincount(tf, q_all * vis_pre, nFf) / tpf
         visf[:, i] = np.bincount(tf, vis, nFf) / tpf
         cosf[:, i] = np.bincount(tf, np.clip(cosv, 0, 1), nFf) / tpf
         c = _sample(img, su - 0.5, sv - 0.5)
@@ -601,6 +644,23 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     dy = (ycc[..., 0] - med[:, None, 0]) / (0.2 * med[:, None, 0] + 8)
     dc = np.hypot(ycc[..., 1] - med[:, None, 1], ycc[..., 2] - med[:, None, 2]) / 14
     outlier = many[:, None] & cand & (np.hypot(dy, dc) > 1.6)
+    if parsing:
+        # hair vs skin per face and photo; a photo that disagrees with the quality-weighted vote of the others
+        # sees this face shifted (hairline, sideburn, beard edge): not used there
+        nvt = np.maximum(np.stack([np.bincount(tf, VIS[i], nFf) for i in range(nv)], 1), 1)
+        hf = np.stack([np.bincount(tf, VIS[i] & np.isin(CLS[i], face_parse.HAIR), nFf) for i in range(nv)], 1) / nvt
+        wq = np.where(cand, Q, 0)
+        n_s = (wq > 0).sum(1)
+        vote = (wq * hf).sum(1) / np.maximum(wq.sum(1), 1e-12)
+        sem_out = (n_s[:, None] >= 2) & cand & (np.abs(vote - 0.5)[:, None] > 0.2) & ((hf > 0.5) != (vote > 0.5)[:, None])
+        outlier |= sem_out
+        # a face whose good photos were rejected by parsing is not handed to a much worse (grazing) photo:
+        # that paints stretched streaks; it is left unseen and filled from its neighbours instead
+        weak_sub = cand & (Q < SUBST_MIN_QUALITY * Qpre.max(1, keepdims=True))
+        outlier |= weak_sub
+        if log:
+            log(f"parsing: texels on background / clothing / wrong ear side dropped per photo {sem_drop}; "
+                f"hair/skin disagreements dropped: {int(sem_out.sum())} face/photo pairs")
     cand &= ~outlier
     if log:
         log(f"photometric outliers dropped: {int(outlier.sum())} face/photo pairs")
@@ -624,7 +684,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     regions["mouth"] = np.isfinite(dl)
     # ears: small, deeply folded; a seam inside an ear (even feathered) mixes two photos -> soft / doubled rims
     for key in ("left_ear", "right_ear"):
-        de, _ = cKDTree(verts[m[key]]).query(cen, distance_upper_bound=0.003)
+        de, _ = cKDTree(verts[m.get(key.replace("ear", "pinna"), m[key])]).query(cen, distance_upper_bound=0.003)
         regions[key] = np.isfinite(de)
     region_view = {}
     for key, sel in regions.items():
@@ -731,11 +791,20 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     # between the photos above); the viewer's lights add the 3D shading
     # The person's own hair, beard and skin tone are kept exactly as photographed; only texels that do
     # not belong to the head are dropped: clothing (collar / turtleneck) on the lower neck.
-    hair_cls = _hair_mask(col, good, P, scalp, face)
+    if parsing:
+        # the label of the pixel each texel took (its own photo): the person's real hair outline
+        hair_cls = good & np.isin(CLS[np.where(lt >= 0, lt, 0), np.arange(T)], face_parse.HAIR)
+    else:
+        hair_cls = _hair_mask(col, good, P, scalp, face)
     # the crown is only seen edge-on (the real hair volume sits above the FLAME scalp): those texels
     # mix hairline skin and background -> treat as unseen, the hair fill continues there
-    good &= ~(scalp & (best < 0.06))          # classification only (hair colour for the back)
-    ear = np.concatenate([assets.masks["left_ear"], assets.masks["right_ear"]])
+    if parsing and HAIR_GRAZING_MIN < 0.06:
+        # with parsing the background is already excluded: a parsed hair pixel is hair even seen steeply,
+        # only the most edge-on ones (stretched strands) are left to the fill
+        good &= ~(scalp & (best < 0.06) & ~(hair_cls & (best >= HAIR_GRAZING_MIN)))
+    else:
+        good &= ~(scalp & (best < 0.06))          # classification only (hair colour for the back)
+    ear = np.flatnonzero(_pinna_v(assets, verts))
     chin_y = verts[assets.masks["face"], 1].min()
     lower_neck = ~face & ~eyes & (P[:, 1] < chin_y - 0.03)      # well below the jaw / beard line
     Y = col @ _LUM
@@ -764,7 +833,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     # collar look the same in the photos); dark texels well below it are the collar standing up behind the
     # neck (jacket, turtleneck) -> not hair: dropped and never used as a hair source
     eye_y = verts[np.concatenate([assets.masks["left_eyeball"], assets.masks["right_eyeball"]]), 1].mean()
-    ear_v = verts[np.concatenate([assets.masks["left_ear"], assets.masks["right_ear"]])]
+    ear_v = verts[ear]
     ez = ear_v[:, 2].mean()
     hy = None
     if hs.sum() > 1000:
@@ -784,14 +853,48 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         # side's on the right, cross-faded over 6 cm (one source switching sides leaves a seam)
         reg = (P[:, 1] > eye_y0 - 0.06) & ~face
         cxm = verts[:, 0].mean()
+        # fill sources: dense hair only - seen well and at least 1 cm from photographed skin. The hairline
+        # texels (thin hair over skin, brownish) copied into the unseen front scalp made a flat brown patch.
+        dense = hs & (best >= 0.15)
+        sk_i = np.flatnonzero(good & ~hair_cls)
+        if len(sk_i) > 1000:
+            dsk, _ = cKDTree(P[sk_i[::4]]).query(P[dense], distance_upper_bound=0.01, workers=-1)
+            dense[np.flatnonzero(dense)[np.isfinite(dsk)]] = False
+        if dense.sum() < 0.2 * hs.sum():
+            dense = hs
+        if log:
+            log(f"dense hair texels used as fill source: {dense.sum()} of {hs.sum()}")
+        hair_c = np.median(col[dense], 0)
+        # hair seen edge-on (stretched strands) fades into the fill instead of ending in a hard edge
+        steep = good & scalp & hair_cls & reg & (best < HAIR_BLEND_BEST)
         fills = []
         for side in (P[:, 0] < cxm, P[:, 0] >= cxm):
-            src = hs & side
-            fills.append(_fill_3d(assets, verts, P, pf, col, good, src=src if src.sum() > 1000 else hs,
+            src = dense & side
+            fills.append(_fill_3d(assets, verts, P, pf, col, good & ~steep, src=src if src.sum() > 1000 else dense,
                                   prior_map=np.tile(hair_c, (len(col), 1)), grain=True, only=reg))
         u = np.clip((P[:, 0] - cxm + 0.03) / 0.06, 0, 1)
         u = (u * u * (3 - 2 * u))[:, None]
         col_h = fills[0] * (1 - u) + fills[1] * u
+        wb = np.clip((best[steep] - HAIR_GRAZING_MIN) / (HAIR_BLEND_BEST - HAIR_GRAZING_MIN), 0, 1)
+        wb = (wb * wb * (3 - 2 * wb))[:, None]
+        col[steep] = col[steep] * wb + col_h[steep] * (1 - wb)
+        # tone match at the rim: near photographed hair the fill takes that hair's local (2.5 cm) mean
+        # colour, fading out over 2.5 cm, so the fill does not stand out as a flat patch of another tone
+        U = np.flatnonzero(~good & reg)
+        B = np.flatnonzero(good & hair_cls & ~face)
+        if len(U) > 100 and len(B) > 1000:
+            Bs, Us = B[::3], U[::3]
+            dB, nB = cKDTree(P[Bs]).query(P[U], k=24, distance_upper_bound=0.025, workers=-1)
+            okB = np.isfinite(dB)
+            nb = okB.sum(1)
+            lp_photo = (col[Bs[np.minimum(nB, len(Bs) - 1)]] * okB[..., None]).sum(1) / np.maximum(nb, 1)[:, None]
+            _, nU = cKDTree(P[Us]).query(P[U], k=24, workers=-1)
+            lp_fill = col_h[Us[nU]].mean(1)
+            f = np.clip(1 - np.where(okB[:, 0], dB[:, 0], 1.0) / 0.025, 0, 1)
+            f = (f * f * (3 - 2 * f) * np.minimum(nb / 8, 1))[:, None]
+            col_h[U] = np.clip(col_h[U] + f * (lp_photo - lp_fill), 0, 255)
+        if log:
+            log(f"steep hair texels blended into the fill: {steep.sum()}")
     t = np.clip((P[:, 1] - (eye_y - 0.035)) / 0.045, 0, 1)
     if col_h is not None and hy is not None:
         # behind the ears the hair ends at that hairline (not a 4.5 cm fade), edge 1.5 cm soft
@@ -801,7 +904,11 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     hw = (t * t * (3 - 2 * t)) * ~face if col_h is not None else np.zeros(len(col))
     # each fill only where it contributes (the hair fill above the ears, the skin fill below)
     col_s = _fill_3d(assets, verts, P, pf, col, good, src=~hair_cls, prior_map=np.tile(skin_c, (len(col), 1)), only=hw < 1)
+    if dbg:
+        dbg.uv("tex_24_fill_hair_weight", rs, res, np.where(good, -1.0, hw).clip(0, 1) * 0.8 + 0.2 * good)
+        dbg.uv("tex_25_hair_class_and_sources", rs, res, np.where(hs[:, None], (60, 220, 60), np.where(hair_cls[:, None], (0, 120, 255), np.where(good[:, None], col * 0.5, 20))))
     if col_h is not None:
+        import os as _o
         col = np.where(good[:, None], col, col_h * hw[:, None] + col_s * (1 - hw[:, None]))
     else:
         col = col_s
@@ -842,7 +949,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     rmap[rs["ys"], rs["xs"]] = rough
     rmap = cv2.GaussianBlur(cv2.resize(rmap, (1024, 1024), interpolation=cv2.INTER_AREA), (0, 0), 3)
     regions_ppt = {}
-    for key in ("face", "nose", "lips", "left_eye_region", "forehead", "left_ear", "scalp"):
+    for key in ("face", "nose", "lips", "left_eye_region", "forehead", "left_pinna", "scalp"):
         s = _mask_t(assets, pf, key) & good
         if s.sum() > 100:
             regions_ppt[key] = round(float(np.median(ppt[s])), 2)

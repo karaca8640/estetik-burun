@@ -7,3 +7,4 @@ models/*.pkl
 .claude/settings.local.json
 data/eyelids/
 *.glb
+models/*.pth

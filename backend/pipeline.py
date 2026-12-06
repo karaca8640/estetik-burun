@@ -12,7 +12,7 @@ import numpy as np
 
 import os
 
-from . import anatomy, export, subdiv, texture
+from . import anatomy, ear_fit, export, subdiv, texture
 from . import debug as dbgmod
 from .assets import DATA, get_assets
 from .fit import Fitter, View, solve_pnp, yaw_from_R, landmark_weights
@@ -207,6 +207,12 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
     fitter = Fitter(a)
     verts, coef = fitter.fit(views)
     timings["fit"] = time.perf_counter() - t1
+    # the ears: MediaPipe has no ear landmarks -> outline of the pinna fitted to the profile photos
+    t1 = time.perf_counter()
+    verts, ear_stats = ear_fit.refine_ears(a, verts, views, images, log=lambda m: print("  ", m, flush=True), debug=dbg)
+    timings["ear_fit"] = time.perf_counter() - t1
+    if dbg:
+        dbg.put("ear_fit", ear_stats)
     if dbg:
         rep_, mproj = dbgmod.landmark_report(a, verts, views)
         for slot, r in analysed.items():

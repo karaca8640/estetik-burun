@@ -159,7 +159,11 @@ def main():
     def build(method, keep):
         t = time.perf_counter()
         if method == "before":
-            tex = base.build_texture(a, verts, [views[i] for i in keep], [imgs[i] for i in keep])
+            try:                                     # current interface: full-res views, returns (tex, info)
+                tex = base.build_texture(a, verts, [tviews[i] for i in keep], [fulls[i] for i in keep])
+            except TypeError:                        # very old interface
+                tex = base.build_texture(a, verts, [views[i] for i in keep], [imgs[i] for i in keep])
+            tex = tex[0] if isinstance(tex, tuple) else tex
         else:
             texture.USE_WARP = method == "after"
             tex, _ = texture.build_texture(a, verts, [tviews[i] for i in keep], [fulls[i] for i in keep])

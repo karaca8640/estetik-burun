@@ -33,6 +33,11 @@ class Assets:
         self.edges = self._edges(fl.faces)
         self.adj = self._adjacency(fl.v_template)
         self.nose_soft = self._nose_soft()
+        # FLAME's ear region masks also cover a patch of scalp above / in front of the ear; the pinna (the
+        # ear itself) is the part that stands off the skull
+        for side in ("left", "right"):
+            if f"{side}_ear" in self.masks:
+                self.masks[f"{side}_pinna"] = self._pinna(self.masks[f"{side}_ear"])
         self.raster = self._uv_raster(tex_res)
 
     # ------------------------------------------------------------------
@@ -72,6 +77,27 @@ class Assets:
             if k in self.masks:
                 w[self.masks[k]] = 0
         return w
+
+    def _pinna(self, ear: np.ndarray, max_thickness_m: float = 0.010) -> np.ndarray:
+        """The pinna inside FLAME's ear mask (which also covers a patch of scalp above / in front of it).
+        The helix and lobe are thin: a ray cast inwards from them leaves the surface within a centimetre (the
+        skull patch: several centimetres). The pinna is the mask vertices inside the outline of those thin
+        parts seen from the side (adds the concha)."""
+        import trimesh
+        from scipy.spatial import Delaunay
+        from .flame import vertex_normals
+        v = np.asarray(self.flame.v_template, np.float64)
+        n = vertex_normals(v, self.flame.faces)
+        mesh = trimesh.Trimesh(v, self.flame.faces, process=False)
+        o = v[ear] - n[ear] * 1e-4
+        loc, ri, _ = mesh.ray.intersects_location(o, -n[ear], multiple_hits=False)
+        d = np.full(len(ear), np.inf)
+        d[ri] = np.linalg.norm(loc - o[ri], axis=1)
+        thin = d < max_thickness_m
+        if thin.sum() < 20:
+            return ear
+        inside = Delaunay(v[ear[thin]][:, 1:]).find_simplex(v[ear][:, 1:]) >= 0
+        return ear[inside | thin]
 
     def laplacian(self, idx: np.ndarray) -> sp.csr_matrix:
         """Uniform graph Laplacian restricted to the vertex subset idx (boundary rows keep full degree)."""
