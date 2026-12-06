@@ -47,6 +47,10 @@ GOOD_OPEN_PX = 8                            # photographed specks / sawtooth tip
 EAR_HIDDEN_BLEND_M = 0.004                  # hidden ear: nearest photographed ear colour -> the ear's median over this
 GUTTER_PX = 8                               # UV islands extended by their own edge texels (no foreign colour at seams)
 SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. global seam levelling)
+SEAM_FINE_SIGMA_M = 0.0025                  # two-band: width of the fine-detail cross-fade at a seam (m)
+HAIR_FILL_POOL_M = 0.012                    # hair fill: beyond ~this from photographed hair, texels copy random
+                                            # texels of the whole dense-hair source (no extruded stripes); 0 = off
+MRF_LAMBDA = 0.8                            # Potts smoothness of the per-face photo choice
 SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
 HAIR_BLEND_BEST = 0.04                      # parsed hair seen worse than this fades into the hair fill
 HAIR_GRAZING_MIN = 0.015                    # head-on-ness (W_old) down to which parsed hair is kept
@@ -341,6 +345,14 @@ def _fill_3d(assets, verts, P, pf, col, good, src=None, feather_holes=None, feat
         pick = rng.integers(0, 24, len(uidx))
         c = Ck[nv[inv, pick]]
         dm = dv[inv, :1]
+        if HAIR_FILL_POOL_M > 0:
+            # far from the photo edge the 24 nearest texels of every voxel are the same edge texels, so the
+            # edge pattern was extruded into parallel stripes across the crown. There, a random texel of the
+            # whole source instead (the person's own hair grain, no direction)
+            far = rng.integers(0, len(Ck), len(uidx))
+            t = np.clip((dm - 0.4 * HAIR_FILL_POOL_M) / (0.6 * HAIR_FILL_POOL_M), 0, 1)
+            t = t * t * (3 - 2 * t)
+            c = c * (1 - t) + Ck[far] * t
         prior = prior_map[uidx] if prior_map is not None else np.median(Ck, 0)
         a = np.clip((dm - 0.03) / 0.06, 0, 0.35)
         out[uidx] = c * (1 - a) + prior * a
@@ -951,7 +963,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     adj = _face_adjacency(sub)
     deg = np.bincount(adj[:, 0], minlength=nFf)
     rng = np.random.default_rng(0)
-    lam = 0.8
+    lam = MRF_LAMBDA
     Dfin = np.where(np.isfinite(D), D, 1e9)
     for it in range(12):
         cnt = np.zeros((nFf, nv))
@@ -1015,7 +1027,7 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         M /= np.maximum(M.sum(0), 1e-9)
         # the fine detail crosses a seam over ~3 mm only (both photos must see the texel): a hard switch
         # between two photos that are a pixel or two apart tears eyelid / nose-bridge lines into steps
-        M3, _ = _lowpass(P, ind, [np.ones(T)] * nv, cell=0.0015, sigma=0.0025)
+        M3, _ = _lowpass(P, ind, [np.ones(T)] * nv, cell=min(0.0015, SEAM_FINE_SIGMA_M * 0.6), sigma=SEAM_FINE_SIGMA_M)
         M3 = np.stack([m[:, 0] for m in M3]) * VIS
         M3 = np.where(M3 > 0.02, M3, 0)
         M3 /= np.maximum(M3.sum(0), 1e-9)
