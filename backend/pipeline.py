@@ -22,6 +22,7 @@ from .quality import TEX_MAX_SIDE, check_photo, intrinsics, load_image
 RUNS = DATA / "runs"
 SLOTS = ["front", "right45", "left45", "right90", "left90"]
 REQUIRED = ["front", "right45", "left45"]
+VIDEO_TEX_MARGIN_DEG = 10.0    # texture: video frames only beyond the photos' yaw range by this much
 PROFILE_MIN_YAW = 45.0     # a profile photo measured below this is a misplaced face mesh, not a profile
 
 
@@ -235,9 +236,14 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
 
     progress("Ten dokusu giydiriliyor", 0.65)
     t1 = time.perf_counter()
-    # photos get priority for the texture; video frames only fill gaps
+    # photos get priority for the texture; video frames only fill gaps: a frame turned no further than the
+    # photos (plus a margin) adds nothing the photos do not show sharper, but costs texture time
+    pyaws = [v.yaw for v in views if not v.name.startswith("video")]
+    lo, hi = min(pyaws) - VIDEO_TEX_MARGIN_DEG, max(pyaws) + VIDEO_TEX_MARGIN_DEG
     tex_views, tex_imgs = [], []
     for v, img in zip(views, images):
+        if v.name.startswith("video") and lo <= v.yaw <= hi:
+            continue
         full = tex_images.get(v.name, img)
         s = full.shape[1] / img.shape[1]                   # intrinsics scale with the image, pose does not
         K = v.K.copy()
