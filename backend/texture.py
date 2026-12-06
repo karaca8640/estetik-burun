@@ -37,6 +37,12 @@ USE_PHOTO_ALIGN = False                     # dense photo-to-photo alignment (te
 PHOTO_ALIGN_MAX_PX = 8.0                    # largest correction it may add (photo pixels)
 PHOTO_ALIGN_SIGMA_M = 0.006                 # smoothness of the correction on the surface (m)
 PHOTO_ALIGN_PRIOR = 0.05                    # evidence needed before it moves anything (share of the best)
+TEXEL_FALLBACK = False                      # texels of unselected faces seen well in a photo come from it
+                                            # (tested: +264 texels, held-out left-eye error 13.88 -> 14.08 -> off)
+TEXEL_FALLBACK_COS = 0.5                    # ... if that photo looks at them at least this head-on
+SCALP_KEEP_SKIN = True                      # steep scalp texels parsed as skin (real forehead above FLAME's hairline) kept
+FEATHER_M = 0.004                           # photo -> fill transition width outside the face (m); 0 = hard
+GUTTER_PX = 8                               # UV islands extended by their own edge texels (no foreign colour at seams)
 SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. global seam levelling)
 SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
 HAIR_BLEND_BEST = 0.04                      # parsed hair seen worse than this fades into the hair fill
@@ -63,6 +69,20 @@ def _sample(img, x, y):
     out = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     ch = 1 if out.ndim == 2 else out.shape[2]
     return out.reshape(-1, ch)[:n].astype(np.float64).squeeze()
+
+
+def edge_dilate(img: np.ndarray, mask: np.ndarray, px: int):
+    """Extend every UV island by `px` texels with the colour of its nearest own edge texel (the usual bake
+    'margin'). Bilinear / mip sampling at an island border then only meets the island's own colours; the
+    pyramid fill alone mixed in neighbouring islands (dark dots along the forehead / hairline seam)."""
+    from scipy.ndimage import distance_transform_edt
+    d, (iy, ix) = distance_transform_edt(mask == 0, return_indices=True)
+    grow = (mask == 0) & (d <= px)
+    out = img.copy()
+    out[grow] = img[iy[grow], ix[grow]]
+    m2 = mask.copy()
+    m2[grow] = 1
+    return out, m2
 
 
 def push_pull_fill(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -843,6 +863,24 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     good = lt >= 0
     li = np.where(good, lt, 0)
     good &= VIS[li, np.arange(T)]
+    n_fallback = 0
+    if TEXEL_FALLBACK:
+        # view selection works per face: a face that is only partly seen (silhouette, hairline, ear root) or
+        # whose photos disagree gets no photo at all, and the photographed area ends in a sawtooth of whole
+        # triangles (the "triangular" forehead / ear artefacts). Texels of such faces that one photo still
+        # sees well (visibility, depth, parsing and background checks per texel already passed) take that
+        # photo; only texels no photo sees well are left to the fill.
+        cos_min = ((TEXEL_FALLBACK_COS - 0.25) / 0.75) ** 2.5
+        Wv = np.where(VIS, W_old / np.maximum(np.array([v.weight for v in views])[:, None], 1e-6), 0)
+        bi = np.argmax(Wv, 0)
+        bw = Wv[bi, np.arange(T)]
+        add = ~good & (bw >= cos_min)
+        lt = np.where(add, bi, lt)
+        good |= add
+        li = np.where(good, lt, 0)
+        n_fallback = int(add.sum())
+        if log:
+            log(f"texel fallback: {n_fallback} texels of unselected faces taken from the photo that sees them")
     col = np.zeros((T, 3))
     for i in range(nv):
         s = lt == i
@@ -916,7 +954,10 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     if parsing and HAIR_GRAZING_MIN < 0.06:
         # with parsing the background is already excluded: a parsed hair pixel is hair even seen steeply,
         # only the most edge-on ones (stretched strands) are left to the fill
-        good &= ~(scalp & (best < 0.06) & ~(hair_cls & (best >= HAIR_GRAZING_MIN)))
+        # FLAME's scalp zone starts below many people's real hairline: there the photo shows forehead skin,
+        # seen steeply. Dropping it painted a flat hair patch over the forehead -> kept like hair.
+        keep_cls = hair_cls | (good & SCALP_KEEP_SKIN)
+        good &= ~(scalp & (best < 0.06) & ~(keep_cls & (best >= HAIR_GRAZING_MIN)))
     else:
         good &= ~(scalp & (best < 0.06))          # classification only (hair colour for the back)
     ear = np.flatnonzero(_pinna_v(assets, verts))
@@ -1022,11 +1063,23 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     if dbg:
         dbg.uv("tex_24_fill_hair_weight", rs, res, np.where(good, -1.0, hw).clip(0, 1) * 0.8 + 0.2 * good)
         dbg.uv("tex_25_hair_class_and_sources", rs, res, np.where(hs[:, None], (60, 220, 60), np.where(hair_cls[:, None], (0, 120, 255), np.where(good[:, None], col * 0.5, 20))))
-    if col_h is not None:
-        import os as _o
-        col = np.where(good[:, None], col, col_h * hw[:, None] + col_s * (1 - hw[:, None]))
-    else:
-        col = col_s
+    fill = col_h * hw[:, None] + col_s * (1 - hw[:, None]) if col_h is not None else col_s
+    col = np.where(good[:, None], col, fill)
+    if FEATHER_M > 0 and (~good).any():
+        # photo -> fill: a soft edge over FEATHER_M instead of a hard texel switch (outside the face; inside
+        # it the unseen holes are tiny and filled from their own rim already)
+        un = np.flatnonzero(~good)
+        tu = cKDTree(P[un[::2]])
+        gi = np.flatnonzero(good & ~face & ~eyes & ~ear_t)      # ears keep their rims (feathering softened them)
+        dg, ng = tu.query(P[gi], k=6, distance_upper_bound=FEATHER_M, workers=-1)
+        near = np.isfinite(dg[:, 0])
+        if near.any():
+            gi, dg, ng = gi[near], dg[near], ng[near]
+            okn = np.isfinite(dg)
+            fc = (fill[un[::2][np.minimum(ng, len(un[::2]) - 1)]] * okn[..., None]).sum(1) / okn.sum(1, keepdims=True)
+            tt = np.clip(dg[:, 0] / FEATHER_M, 0, 1)
+            keep = 0.5 + 0.5 * (tt * tt * (3 - 2 * tt))           # 50 % at the edge -> 100 % at FEATHER_M
+            col[gi] = col[gi] * keep[:, None] + fc * (1 - keep[:, None])
     # hidden parts of the ears (back of the rim, the crease behind it): coloured from the ear's own
     # photographed skin, not from the face (a flat tan line otherwise)
     from scipy.spatial import cKDTree
@@ -1050,6 +1103,8 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     known = np.zeros((res, res), np.uint8)
     tex[rs["ys"], rs["xs"]] = col
     known[rs["ys"], rs["xs"]] = 1
+    if GUTTER_PX > 0:
+        tex, known = edge_dilate(tex, known, GUTTER_PX * res // 2048)
     tex = push_pull_fill(tex, known)                       # gutter outside the UV islands (mip bleeding)
     tex = np.clip(tex, 0, 255).astype(np.uint8)
     cmap = np.zeros((res, res), np.uint8)
@@ -1060,15 +1115,27 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     rough[_mask_t(assets, pf, "lips")] = 0.40
     rough[_mask_t(assets, pf, "left_eyeball") | _mask_t(assets, pf, "right_eyeball")] = 0.08   # wet
     rough[hair_cls | ((scalp & ~good) if col_h is not None else np.zeros(T, bool))] = 0.75
-    rmap = np.full((res, res), 0.55, np.float32)
+    # smoothed only within the islands (normalised blur) and extended by edge texels: a plain blur mixed the
+    # small eyeball islands with the surrounding gutter (wet eyes became as rough as skin)
+    rmap = np.zeros((res, res), np.float32)
+    kn = np.zeros((res, res), np.float32)
     rmap[rs["ys"], rs["xs"]] = rough
-    rmap = cv2.GaussianBlur(cv2.resize(rmap, (1024, 1024), interpolation=cv2.INTER_AREA), (0, 0), 3)
+    kn[rs["ys"], rs["xs"]] = 1
+    rmap = cv2.resize(rmap, (1024, 1024), interpolation=cv2.INTER_AREA)
+    kn = cv2.resize(kn, (1024, 1024), interpolation=cv2.INTER_AREA)
+    rmap = cv2.GaussianBlur(rmap, (0, 0), 2) / np.maximum(cv2.GaussianBlur(kn, (0, 0), 2), 1e-6)
+    rmap, _ = edge_dilate(np.where(kn > 0.5, rmap, 0).astype(np.float32), (kn > 0.5).astype(np.uint8), 12)
+    rmap = np.where(rmap > 0, rmap, 0.55).astype(np.float32)
     regions_ppt = {}
     for key in ("face", "nose", "lips", "left_eye_region", "forehead", "left_pinna", "scalp"):
         s = _mask_t(assets, pf, key) & good
         if s.sum() > 100:
             regions_ppt[key] = round(float(np.median(ppt[s])), 2)
-    info = {"confidence": cmap, "roughness": rmap, "share": share, "gains": gains.round(3).tolist(),
+    info_boundary = _boundary_stats(assets, verts, P, pf, col, good, face, scalp)
+    if log:
+        log(f"photo/fill boundary: {info_boundary}")
+    info = {"boundary": info_boundary, "texel_fallback": n_fallback,
+            "confidence": cmap, "roughness": rmap, "share": share, "gains": gains.round(3).tolist(),
             "photo_px_per_texel": regions_ppt, "coverage": round(float(good.mean() * 100), 1),
             "single_photo_regions": region_view, "res": res, "alignment_px": warp_stats}
     if log:
@@ -1078,6 +1145,34 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         dbg.uv("tex_30_confidence", rs, res, conf)
         dbg.put("texture", {k: v for k, v in info.items() if k not in ("confidence", "roughness")})
     return tex, info  # BGR
+
+
+def _boundary_stats(assets, verts, P, pf, col, good, face, scalp, r=0.003):
+    """How visible the photographed/filled boundary is, per zone: its length (texels on it, fewer = smoother
+    outline, no triangle teeth) and the colour step across it (mean colour within 3 mm on the photo side vs
+    the fill side, BGR units)."""
+    from scipy.spatial import cKDTree
+    un, gd = np.flatnonzero(~good), np.flatnonzero(good)
+    if len(un) < 100 or len(gd) < 100:
+        return {}
+    tu, tg = cKDTree(P[un]), cKDTree(P[gd])
+    dgu, _ = tu.query(P[gd], k=1, distance_upper_bound=0.0015, workers=-1)
+    edge = gd[np.isfinite(dgu)]                                   # photo texels on the boundary
+    chin_y = verts[assets.masks["face"], 1].min()
+    ear = _pinna_v(assets, verts, 0.01)[assets.flame.faces[pf]].any(1)
+    zones = {"hair": scalp & ~ear, "ears": ear, "neck": ~face & ~scalp & ~ear & (P[:, 1] < chin_y), "face": face}
+    out = {}
+    for k, z in zones.items():
+        e = edge[z[edge]]
+        if len(e) < 50:
+            out[k] = {"edge_texels": int(len(e))}
+            continue
+        e = e[:: max(1, len(e) // 3000)]
+        ig = tg.query_ball_point(P[e], r, workers=-1)
+        iu = tu.query_ball_point(P[e], r, workers=-1)
+        step = [np.linalg.norm(col[gd[a]].mean(0) - col[un[b]].mean(0)) for a, b in zip(ig, iu) if len(a) and len(b)]
+        out[k] = {"edge_texels": int(z[edge].sum()), "step": round(float(np.median(step)), 1) if step else None}
+    return out
 
 
 def _mask_t(assets, pf, key):

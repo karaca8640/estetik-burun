@@ -254,7 +254,14 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
     cv2.imwrite(str(out / "texture.jpg"), tex, [cv2.IMWRITE_JPEG_QUALITY, 92])
     # 255 = photographed head-on and sharply, 0 = not in any photo (filled, not real data)
     cv2.imwrite(str(out / "confidence.png"), tinfo["confidence"])
-    export.write_glb(out / "model.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=tinfo["roughness"])
+    cv2.imwrite(str(out / "roughness.png"), np.clip(tinfo["roughness"] * 255, 0, 255).astype(np.uint8))
+    # eyeball triangles of the render mesh: own glossy material (cornea), in the GLB and the viewer
+    eye_v = np.zeros(a.flame.n_verts, bool)
+    eye_v[np.concatenate([a.masks["left_eyeball"], a.masks["right_eyeball"]])] = True
+    eye_f = (sub["S"] @ eye_v[vi].astype(np.float64)) > 0.999          # fine vertex made only of eyeball vertices
+    eye_tris = np.flatnonzero(eye_f[sub["faces"]].all(1)).astype(np.uint32)
+    export.write_glb(out / "model.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=tinfo["roughness"],
+                     eye_faces=eye_tris)
     export.write_obj_zip(out / "model_obj.zip", fpos, sub["uv"], sub["faces"], tex)
     S = sub["S"]
     total = time.perf_counter() - t0
@@ -294,6 +301,7 @@ def reconstruct(files: dict, video_path: Path | None = None, progress=lambda s, 
             "indices": export.b64(sub["faces"]),
             "flameIndex": export.b64(sub["flame"]),
             "nVerts": int(S.shape[0]),
+            "eyeTris": export.b64(eye_tris),
         },
         "bust": {
             "positions": export.b64(bP), "colors": export.b64(bC), "indices": export.b64(bF),

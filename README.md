@@ -83,6 +83,8 @@ Yöntem, mvs-texturing'in (Waechter, Moehrle, Goesele: *Let There Be Color!*, EC
 5b. **Yüz ayrıştırma (BiSeNet, 19 sınıf).** Her fotoğraf pikseli ten / saç / kulak / göz / dudak / boyun / giysi / arka plan olarak etiketlenir (CPU, fotoğraf başına ~0,4 s). Bir dokusel yalnızca kendi bölgesine uygun sınıftan renk alır: arka plan ve giysi hiçbir yere; kulak sınıfı yalnız kulak kepçesine ve köküne; kepçeye saç, göz ya da dudak pikseli konmaz. Bir yüzde fotoğraflar saç/ten konusunda ayrışırsa azınlıktaki fotoğraf atılır. Yerine geçecek fotoğraf, en iyinin en az %30'u kalitede olmalıdır (aksi halde kenardan görülen fotoğraf kulağa yayılıyordu). `USE_PARSING=False` ya da ağırlık dosyası yoksa eski renk kuralları kullanılır.
 6. **Doldurma ve güven haritası.** Hiçbir fotoğrafta görünmeyen dokuseller saç/ten/kulak kurallarıyla doldurulur ve `confidence.png`'de 0'dır. Saç dolgusunun kaynağı yalnızca iyi görülmüş, tenden en az 1 cm uzak yoğun saçtır (saç çizgisinin kahverengi, deriyle karışık pikselleri alında düz bir leke yapıyordu). Neredeyse yandan görülen saç dolguya yumuşakça karışır ve dolgu, kenarda komşu fotoğraf saçının yerel tonuna eşitlenir. 255, dik ve keskin görülmüş, düzeltme gerektirmemiş demektir.
 7. **Malzeme.** GLB'de dikişsiz yumuşak köşe normalleri vardır (aynı FLAME köşesinin UV kopyaları aynı normali alır). Malzeme PBR'dir: metalik 0, bölgeye göre pürüzlülük haritası (ten 0,55, T bölgesi 0,45, dudak 0,40, göz 0,08, saç 0,75). Normal haritası **üretilmez**: fotoğraflardan gerçek mikro-geometri çıkmaz, dokudan türetilmiş bir normal haritası uydurma ayrıntı olurdu. Specular, glTF varsayılanında kalır (F0 = 0,04, tene yakın).
+   - Pürüzlülük haritası `roughness.png` olarak da yazılır ve görüntüleyicide `roughnessMap` olarak kullanılır. Daha önce tek bir pürüzlülük değeri vardı. Harita yalnızca UV adaları içinde bulanıklaştırılır, böylece göz küresinin parlaklığı boşluğa ve komşu adalara sızmaz.
+   - **Göz ayrı malzemedir.** GLB'de göz küreleri ayrı bir primitive'dir (`eyes`, pürüzlülük 0,06). Görüntüleyicide aynı dokuyla clearcoat'lu, IOR 1,376 (kornea) malzeme kullanılır. Göz rengi yine fotoğraftan gelir, iris ya da yansıma çizilmez. Düzenlenmiş GLB dışa aktarımı da iki malzemeyi korur.
 8. **4096 seçeneği** (`tex_res=4096` ya da `NOSESIM_TEX_RES=4096`). Her dokusel yine doğrudan fotoğraftan örneklenir; büyütme yapılmaz. Ancak fotoğraflar sınırlıdır. Bu çekimde (1080×1920 fotoğraflar) 2048 dokuda yüz için dokusel başına 0,5–0,7 fotoğraf pikseli düşüyor (`viewer.json → texture.photo_px_per_texel`); doku zaten fotoğraftan daha yoğun. 4096 bu sayıyı yarıya indirir (yüz 0,26): dosya 4 kat büyür, süre ~160 s olur (1 dakika sınırını aşar), **gerçek ayrıntı artmaz**. Daha fazla ayrıntı için yüz kadrajı doldurmalı ya da daha yüksek çözünürlüklü/yakın çekim yapılmalıdır.
 9. **Hata ayıklama çıktıları** (`debug=true` ya da `NOSESIM_DEBUG=1`), `data/runs/<id>/debug/` altına yazılır:
    - orijinal ve ön işlenmiş fotoğraflar;
@@ -134,6 +136,52 @@ Yakın çekimlerde (`experiments/closeups.py`) görülen farklar:
 - kulak kepçesinin arkasındaki ten rengi "yelpaze" ve koyu çift kenar yok;
 - alındaki saç dolgusu artık kahverengi değil, koyu ve kenarı yumuşak;
 - başın arkasındaki yatay bant yok.
+
+#### Ölçüm: alın yaması, materyaller ve dikiş payı (`experimental/face-quality`, 2026-12-06, bırak-birini)
+Değişiklikler:
+- **Kafa derisi kuralı:** parsing'in ten dediği, iyi görülmüş dokuseller artık eğik bakış kuralıyla atılmıyor. Alnın üstündeki koyu yamanın nedeni buydu.
+- **Saç/dolgu geçişi:** yüz, göz ve kulak dışında 4 mm'lik yumuşak geçiş var.
+- **UV adası payı:** adalar 8 dokusel kendi kenar rengiyle genişletiliyor. Ada sınırındaki zikzak koyu noktalar komşu adanın renginden geliyordu.
+- **Malzemeler:** pürüzlülük haritası ve ayrı göz malzemesi (yukarıda).
+
+| Ölçü (bırak-birini) | önce | sonra |
+|---|---|---|
+| ΔE yüz / burun / dudak | 10,48 / 10,54 / 12,53 | 10,49 / 10,54 / 12,53 (aynı) |
+| ΔE alın | 12,70 | **12,56** |
+| ΔE sol / sağ kulak | 12,41 / 12,45 | 12,42 / 12,43 (aynı) |
+| Saç sınırında fotoğraf/dolgu kenarı (dokusel) / renk basamağı | 13 931 / 5,5 | **9 203 / 3,8** |
+| Doku–geometri tutarlılığı göz / burun (% göz arası) | 2,56 / 2,24 | 2,67 / 2,12 (MediaPipe gürültüsü düzeyinde; göz dokuselleri değişmedi) |
+
+Denenip geri alınanlar:
+- **Seçilmemiş yüzlerde dokusel bazında yedek fotoğraf.** Yalnızca 264 dokusel ekledi ve sol göz ΔE'sini 13,88'den 14,08'e çıkardı, bu yüzden kapalı.
+- **Kulakta yumuşak geçiş.** Kulak keskinliğini 0,60'tan 0,46'ya düşürdü; kulak artık hariç.
+
+**4K doku:** varsayılan değil, seçenek olarak kalıyor (bkz. madde 8). Yüzde 2048 doku zaten ~4,9 dokusel/mm veriyor; fotoğrafta yüz ~2,5–3 px/mm.
+
+**Sınırlar, veri eksikliği:**
+- Bu çekimde boyun balıkçı yaka kazakla kapalı. Başın arkası ve tepesi hiçbir fotoğrafta yok.
+- Bu bölgeler düz dolgudur ve `confidence.png`'de 0'dır. Fotoğrafta olmayan ten ya da saç dokusu bilerek **üretilmiyor**: başkasının dokusu ya da GAN tamamlaması kullanılmaz.
+- Daha iyisi için açık yakayla ve baş üstü/arkadan ek fotoğraf çekilmelidir.
+
+#### Neden yoğun fotoğraf hizalaması kapalı? (`USE_PHOTO_ALIGN`)
+Yöntem: her fotoğraf, öne daha yakın komşusuyla hizalanır (90° → 45° → ön). Komşu fotoğraf, oturtulmuş yüzey üzerinden bu fotoğrafın kamerasına taşınır. Aradaki kayma DIS optik akışıyla ölçülür, ileri-geri kontrol edilir, ~6 mm ölçeğinde yumuşatılır ve 8 px ile sınırlanır.
+- **Ölçüm (bırak-birini, aynı 5 fotoğraf):**
+  - kenar örtüşmesi arttı (burunda 0,12 → 0,19);
+  - gizli fotoğraftaki renk hatası kötüleşti (yüz ΔE 10,48 → 10,78), temkinli ayarda alın 12,7 → 14,6;
+  - göz doku-geometri tutarlılığı kötüleşti (%2,56 → %2,78).
+
+  Yani doku daha "keskin" ama yanlış yere keskin.
+- **Nedenleri (kod ve ara çıktılarla):**
+  1. **Kanıt az, düzeltme çok.** Güvenilir akış pikselleri ortak bölgenin yalnızca ~%20'si (`evidence ≈ 0,2`). Geri kalan %80'deki düzeltme, birkaç mm ötedeki noktalardan yumuşatılarak tahmin ediliyor. p95 düzeltme 8 px sınırına dayanıyor: sınır, gerçek kaymayı değil aykırı değerleri kesiyor.
+  2. **Ten dokusuz, gölge hareketli.** Yanaklarda ve alında güvenilir doku deseni yok; en güçlü kenarlar gölge ve örtme kenarları (burun yanı, çene hattı). Bunlar bakış açısıyla yer değiştirir, yüzeye bağlı değildir. Akış bu kenarları çakıştırınca yüzey noktaları yanlış yere çekiliyor.
+  3. **Zincir hatası.** 90° fotoğraf, kendisi düzeltilmiş 45° fotoğrafa hizalanıyor. 45°'nin hatası 90°'ye aynen geçiyor ve iki çapraz arasında tutarlılık zorlanmıyor (ortak bir hedef yok).
+  4. **Landmark alanıyla çatışma.** Göz ve dudakta landmark alanı örnekleme noktasını zaten düzeltiyor. Akış bunun üzerine ikinci bir düzeltme ekliyor ve göz kapağı çizgisi landmark'ların gösterdiği yerden kayıyor (göz tutarlılığındaki kötüleşme bu).
+  5. **Geometri hatası paralaks yapar.** Komşu fotoğraf yanlış yüzey üzerinden taşındığında kendisi de bozuluyor. Akış "fotoğraf kayması + yüzey hatası" toplamını ölçüyor, düzeltme ise yalnızca örnekleme konumuna uygulanıyor.
+- **Karar:** ölçülebilir iyileşme olmadığı için kapalı kalıyor. Yeniden denenecekse beklenen önkoşullar şunlardır:
+  - ortak hedefe karşı (tüm fotoğrafların ortalaması) zincirsiz hizalama;
+  - gölgeden etkilenmeyen öznitelikler (ör. yalnızca kaş, sakal ve gözenek dokusu olan bölgeler);
+  - landmark bölgelerinde akışın kapatılması;
+  - yine bırak-birini ΔE ölçüsüyle doğrulama.
 
 Hâlâ kalanlar:
 - alnın üstündeki ön saç bölgesi hiçbir fotoğrafta düzgün görünmüyor, bu yüzden tahmini doldurulur ve düz görünür;
@@ -229,6 +277,7 @@ Kaynak: `data/compare_colab/report.json`. Bu klasör fotoğraf içerdiği için 
 - Fotoğraflar yalnızca yerel sunucuda, bellekte işlenir; diske ve internete yazılmaz. Video geçici klasörde tutulur ve işlem bitince silinir.
 - Diskte yalnızca üretilen model (`data/runs/<id>/`) kalır. `DELETE /api/models/<id>` ya da klasörü silmek yeterlidir; etkinlik sonunda `data/runs` tamamen silinir.
 - Dış servis, bulut ya da ücretli API kullanılmaz.
+- **Bilinen istisna:** MediaPipe Tasks (0.10.35, `libmediapipe.dll`), Google'ın kullanım günlüğü uç noktasına (`play.googleapis.com/log`, "clearcut") kendi kullanım ölçümlerini göndermeye çalışır. Gönderilen içerik doğrulanmadı. Kütüphanedeki adlara göre bunlar hangi görevin çalıştığı ve süreler gibi kullanım ölçümleri olmalıdır, fotoğraf değil. Testlerde bu istek reddedildi ("Not valid for uploading until…"). Kesin "hiçbir bağlantı yok" garantisi için sunucu makinesinde Python'un dışarı bağlantısı güvenlik duvarıyla kapatılmalıdır.
 
 ## Sınırlar
 - Mutlak ölçek, FLAME'in istatistiksel kafa boyutundan gelir; kişinin gerçek ölçüsüne kalibre edilmez. İris çapı (yaklaşık 11,7 mm) ile kalibrasyon ileri çalışmadır.

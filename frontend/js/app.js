@@ -349,7 +349,7 @@ function changesJson() {
 
 async function exportEdited() {
   const mesh = viewer.after.mesh.clone();
-  mesh.material = viewer.material;
+  mesh.material = viewer.eyeCount ? viewer.materials : viewer.material;
   const res = await new GLTFExporter().parseAsync(mesh, { binary: true });
   download(new Blob([res], { type: 'model/gltf-binary' }), `burun_${state.model.id}_duzenlenmis.glb`);
 }

@@ -11,7 +11,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]
 from backend.debug import render_view  # noqa: E402
 
 ANGLES = [("on", 0, 0), ("sag45", 45, 0), ("sag90", 90, 0), ("arka", 180, 0), ("sol90", -90, 0), ("sol45", -45, 0),
-          ("ust", 0, -60), ("alt", 0, 35)]
+          ("alt", 0, -60), ("ust", 0, 35)]
 W = H = 520
 
 
@@ -39,14 +39,21 @@ def load(path):
 def merge(parts):
     """One mesh + one texture atlas (textures side by side, uv remapped) so one depth buffer covers all parts."""
     S = 1024
-    tiles, P, F, U, off = [], [], [], [], 0
-    for k, (pos, faces, uv, tex) in enumerate(parts):
+    texs, slot = [], []
+    for pos, faces, uv, tex in parts:          # parts sharing one texture (head + eyes) share one tile
         if uv is None or tex is None:
-            tex, uv = np.full((8, 8, 3), 180, np.uint8), np.full((len(pos), 2), 0.5)
-        tiles.append(cv2.resize(tex, (S, S), interpolation=cv2.INTER_AREA))
-        uv = np.asarray(uv, np.float64) % 1.0
-        U.append(np.stack([(k + uv[:, 0]) / len(parts), uv[:, 1]], 1))
+            tex = np.full((8, 8, 3), 180, np.uint8)
+        k = next((i for i, t in enumerate(texs) if t.shape == tex.shape and np.array_equal(t, tex)), None)
+        if k is None:
+            texs.append(tex); k = len(texs) - 1
+        slot.append(k)
+    n = len(texs)
+    P, F, U, off = [], [], [], 0
+    for (pos, faces, uv, tex), k in zip(parts, slot):
+        uv = np.full((len(pos), 2), 0.5) if uv is None else np.asarray(uv, np.float64) % 1.0
+        U.append(np.stack([(k + uv[:, 0]) / n, uv[:, 1]], 1))
         P.append(pos); F.append(faces + off); off += len(pos)
+    tiles = [cv2.resize(t, (S, S), interpolation=cv2.INTER_AREA) for t in texs]
     return np.vstack(P), np.vstack(F).astype(np.int64), np.vstack(U), np.hstack(tiles)
 
 

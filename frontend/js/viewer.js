@@ -91,7 +91,31 @@ export class Viewer {
       roughness: 0.58, metalness: 0, specularIntensity: 0.45,
       sheen: 0.12, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff),
     };
-    this.material = new THREE.MeshPhysicalMaterial({ map: tex, ...skin });
+    // per-region roughness from the backend (T-zone / lips oilier, hair matter); older runs have none
+    let rough = null;
+    try {
+      rough = await new THREE.TextureLoader().loadAsync(textureUrl.replace(/texture\.(png|jpg)$/, 'roughness.png'));
+      rough.colorSpace = THREE.NoColorSpace;
+    } catch (e) { rough = null; }
+    this.material = new THREE.MeshPhysicalMaterial({ map: tex, ...skin, ...(rough ? { roughnessMap: rough, roughness: 1.0 } : {}) });
+    // eyes: own wet, glossy material (cornea highlight); same texture, so the iris stays the photo's
+    this.eyeMaterial = new THREE.MeshPhysicalMaterial({
+      map: tex, roughness: 0.12, metalness: 0, specularIntensity: 1.0, ior: 1.376,
+      clearcoat: 1.0, clearcoatRoughness: 0.04,
+    });
+    this.materials = [this.material, this.eyeMaterial];
+    // render index buffer: eye triangles moved to the end (one draw group per material); topology unchanged
+    this.drawIdx = this.rIdx;
+    this.eyeCount = 0;
+    if (sub && sub.eyeTris) {
+      const eye = decode(sub.eyeTris, Uint32Array), isEye = new Uint8Array(this.rIdx.length / 3);
+      for (const t of eye) isEye[t] = 1;
+      const out = new Uint32Array(this.rIdx.length);
+      let k = 0;
+      for (const pass of [0, 1]) for (let t = 0; t < isEye.length; t++) if (isEye[t] === pass) { out.set(this.rIdx.subarray(3 * t, 3 * t + 3), k); k += 3; }
+      this.drawIdx = out;
+      this.eyeCount = eye.length * 3;
+    }
     this.heatMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
     const mk = () => {
       const n = this.rN * 3;
@@ -100,8 +124,15 @@ export class Viewer {
       g.setAttribute('uv', new THREE.BufferAttribute(this.rUv, 2));
       g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n), 3));
       g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n).fill(0.85), 3));
-      g.setIndex(new THREE.BufferAttribute(this.rIdx, 1));
-      const m = new THREE.Mesh(g, this.material);
+      g.setIndex(new THREE.BufferAttribute(this.drawIdx, 1));
+      let mat = this.material;
+      if (this.eyeCount) {
+        const n0 = this.drawIdx.length - this.eyeCount;
+        g.addGroup(0, n0, 0);
+        g.addGroup(n0, this.eyeCount, 1);
+        mat = this.materials;
+      }
+      const m = new THREE.Mesh(g, mat);
       this.scene.add(m);
       return m;
     };
@@ -190,7 +221,7 @@ export class Viewer {
 
   setHeat(on) {
     this.showHeat = on;
-    this.after.mesh.material = on ? this.heatMaterial : this.material;
+    this.after.mesh.material = on ? this.heatMaterial : (this.eyeCount ? this.materials : this.material);
     if (on) this._heat();
   }
 

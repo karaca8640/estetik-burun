@@ -111,11 +111,14 @@ def job(jid: str):
 
 @app.get("/api/models")
 def models():
-    return sorted([p.name for p in RUNS.glob("*") if (p / "viewer.json").exists()], reverse=True) if RUNS.exists() else []
+    # newest first by file time: run ids are HHMMSS-hash, so sorting by name mixes days
+    runs = [p for p in RUNS.glob("*") if (p / "viewer.json").exists()] if RUNS.exists() else []
+    return [p.name for p in sorted(runs, key=lambda p: (p / "viewer.json").stat().st_mtime, reverse=True)]
 
 
 _FILES = {"viewer.json": "application/json", "texture.jpg": "image/jpeg", "texture.png": "image/png",
-          "model.glb": "model/gltf-binary", "model_obj.zip": "application/zip", "confidence.png": "image/png"}
+          "model.glb": "model/gltf-binary", "model_obj.zip": "application/zip", "confidence.png": "image/png",
+          "roughness.png": "image/png"}
 
 
 @app.get("/api/models/{mid}/{name}")
