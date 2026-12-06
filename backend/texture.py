@@ -33,6 +33,10 @@ VIS_TOL = 0.0025                            # m: texel vs depth buffer
 EDGE_JUMP = 0.010                           # m: depth jump marking an occlusion boundary
 EDGE_RADIUS = 3                             # px around it not trusted (registration error of a few px)
 USE_WARP = True                             # landmark alignment field (False: for ablation tests)
+USE_PHOTO_ALIGN = False                     # dense photo-to-photo alignment (tested: sharper, but held-out colour error worse -> off)
+PHOTO_ALIGN_MAX_PX = 8.0                    # largest correction it may add (photo pixels)
+PHOTO_ALIGN_SIGMA_M = 0.006                 # smoothness of the correction on the surface (m)
+PHOTO_ALIGN_PRIOR = 0.05                    # evidence needed before it moves anything (share of the best)
 SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. global seam levelling)
 SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
 HAIR_BLEND_BEST = 0.04                      # parsed hair seen worse than this fades into the hair fill
@@ -491,6 +495,110 @@ def _lowpass(P, cols, wts, cell=0.004, sigma=0.010):
     return lows, wl
 
 
+def _norm_gray(img):
+    """local contrast normalised grey (exposure / white balance differences between photos do not count)"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    mu = cv2.GaussianBlur(g, (0, 0), 6)
+    sd = np.sqrt(cv2.GaussianBlur((g - mu) ** 2, (0, 0), 6)) + 4.0
+    return np.clip(128 + 40 * (g - mu) / sd, 0, 255).astype(np.uint8)
+
+
+def _photo_align(pre, views, images, fpos, fF, fnrm, log=None):
+    """Dense alignment of the photos to each other, on top of the landmark field.
+
+    Between the landmarks (cheeks, nose sides, hairline, ears) the photos can still disagree by a few pixels
+    where the fitted head is not exact. Where two photos are blended this gives double edges and blur. Here
+    every photo is compared with its neighbour closer to the front (front photo = reference, 45 deg photos ->
+    front, 90 deg -> the 45 deg on its side): the neighbour photo is carried into this photo's camera through
+    the fitted surface, and optical flow (DIS, on contrast-normalised grey) between the two says where this
+    photo actually shows each surface point. The flow is checked forward-backward, smoothed on the surface
+    scale (PHOTO_ALIGN_SIGMA_M), limited to PHOTO_ALIGN_MAX_PX and fades to zero outside the shared area.
+    Only the sampling positions change; the geometry does not. Updates pre[i]["fx"/"fy"] in place."""
+    from .fit import yaw_from_R
+    nv = len(views)
+    yaw = [abs(yaw_from_R(p["R"])) for p in pre]
+    order = list(np.argsort(yaw))
+    c0 = fpos.mean(0)
+    cam = [-p["R"].T @ np.ravel(v.tvec) for p, v in zip(pre, views)]
+    dirs = [(c - c0) / np.linalg.norm(c - c0) for c in cam]
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    stats = {}
+    done = [order[0]]
+    for i in order[1:]:
+        r = max(done, key=lambda j: float(dirs[i] @ dirs[j]))
+        done.append(i)
+        pi, pr = pre[i], pre[r]
+        H, W = images[i].shape[:2]
+        ys, xs, f, b = pi["ys"], pi["xs"], pi["f"], pi["b"]
+        X = (b[:, :, None] * fpos[fF[f]]).sum(1)
+        n = (b[:, :, None] * fnrm[fF[f]]).sum(1)
+        n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+        ci = ((cam[i] - X) * n).sum(1) / np.linalg.norm(cam[i] - X, axis=1)
+        cr = ((cam[r] - X) * n).sum(1) / np.linalg.norm(cam[r] - X, axis=1)
+        uvz, _ = _project(X, pr["R"], views[r].tvec, views[r].K)
+        Hr, Wr = images[r].shape[:2]
+        xi = np.clip(uvz[:, 0].astype(int), 0, Wr - 1)
+        yi = np.clip(uvz[:, 1].astype(int), 0, Hr - 1)
+        ok = (ci > 0.35) & (cr > 0.35) & (uvz[:, 0] >= 1) & (uvz[:, 0] < Wr - 1) & (uvz[:, 1] >= 1) & (uvz[:, 1] < Hr - 1)
+        ok &= uvz[:, 2] <= pr["dmin"][yi, xi] + VIS_TOL
+        if ok.sum() < 2000:
+            stats[views[i].name] = {"skipped": "little overlap with " + views[r].name}
+            continue
+        ys, xs, uvz = ys[ok], xs[ok], uvz[ok]
+        su, sv = uvz[:, 0], uvz[:, 1]
+        if pr["fx"] is not None:                                   # the neighbour's own correction
+            su = su - _sample(pr["fx"], su - 0.5, sv - 0.5)
+            sv = sv - _sample(pr["fy"], uvz[:, 0] - 0.5, sv - 0.5)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        h, w = y1 - y0, x1 - x0
+        S = np.zeros((h, w, 3), np.uint8)
+        S[ys - y0, xs - x0] = np.clip(_sample(images[r], su - 0.5, sv - 0.5), 0, 255).astype(np.uint8)
+        M = np.zeros((h, w), np.uint8)
+        M[ys - y0, xs - x0] = 1
+        # this photo, sampled through its current (landmark) field
+        gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float32), np.arange(y0, y1, dtype=np.float32))
+        mx, my = gx.copy(), gy.copy()
+        if pi["fx"] is not None:
+            mx -= pi["fx"][y0:y1, x0:x1]
+            my -= pi["fy"][y0:y1, x0:x1]
+        Pw = cv2.remap(images[i], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        a_, b_ = _norm_gray(S), _norm_gray(Pw)
+        fw = dis.calc(a_, b_, None)
+        bw = dis.calc(b_, a_, None)
+        # forward-backward check: S(x) ~ Pw(x + fw(x)) and back
+        qx = (gx - np.float32(x0) + fw[..., 0]).astype(np.float32)
+        qy = (gy - np.float32(y0) + fw[..., 1]).astype(np.float32)
+        bx = cv2.remap(np.ascontiguousarray(bw[..., 0]), qx, qy, cv2.INTER_LINEAR)
+        by = cv2.remap(np.ascontiguousarray(bw[..., 1]), qx, qy, cv2.INTER_LINEAR)
+        fb = np.hypot(fw[..., 0] + bx, fw[..., 1] + by)
+        grad = cv2.GaussianBlur(np.abs(cv2.Laplacian(a_.astype(np.float32), cv2.CV_32F)), (0, 0), 2)
+        conf = (cv2.erode(M, np.ones((9, 9), np.uint8)) > 0) & (fb < 1.0) & (np.hypot(fw[..., 0], fw[..., 1]) < 2 * PHOTO_ALIGN_MAX_PX)
+        wgt = conf * np.clip(grad / 20.0, 0, 1)
+        depth = float(np.median(np.linalg.norm(X[ok] - cam[i], axis=1)))
+        sig = PHOTO_ALIGN_SIGMA_M * views[i].K[0, 0] / depth
+        G = lambda im: cv2.GaussianBlur(im, (0, 0), sig)
+        den = G(wgt.astype(np.float32))
+        prior = PHOTO_ALIGN_PRIOR * float(den.max())               # fades the correction where there is no evidence
+        rx = G((wgt * fw[..., 0]).astype(np.float32)) / (den + prior)
+        ry = G((wgt * fw[..., 1]).astype(np.float32)) / (den + prior)
+        mag = np.hypot(rx, ry)
+        k = np.minimum(1.0, PHOTO_ALIGN_MAX_PX / np.maximum(mag, 1e-6))
+        rx, ry = rx * k, ry * k
+        fx = np.zeros((H, W), np.float32) if pi["fx"] is None else pi["fx"].copy()
+        fy = np.zeros((H, W), np.float32) if pi["fy"] is None else pi["fy"].copy()
+        # sampling moves to x - d + r  ->  d' = d - r
+        fx[y0:y1, x0:x1] -= rx
+        fy[y0:y1, x0:x1] -= ry
+        pi["fx"], pi["fy"] = fx, fy
+        inm = M > 0
+        stats[views[i].name] = {"ref": views[r].name, "median_px": round(float(np.median(mag[inm] * k[inm])), 2),
+                                "p95_px": round(float(np.percentile(mag[inm] * k[inm], 95)), 2),
+                                "evidence": round(float(conf[inm].mean()), 2)}
+    if log:
+        log("photo alignment: " + "; ".join(f"{k} {v}" for k, v in stats.items()))
+    return stats
+
+
 def build_texture(assets, verts, views, images, log=None, debug: Debug | None = None, res: int | None = None):
     """views: list of fit.View (with rvec/tvec), images: list of BGR arrays matching the views.
     Returns (texture BGR uint8 res x res, info dict: confidence map, roughness map, per-photo share...)."""
@@ -535,7 +643,8 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     ear_strict = _pinna_v(assets, verts)[Fc[pf]].all(1)        # the pinna itself
     from .flame import vertex_normals
     vn_c = vertex_normals(verts, Fc)
-    for i, (v, img) in enumerate(zip(views, images)):
+    pre = []                                    # per photo: camera, depth buffer, alignment field
+    for v, img in zip(views, images):
         R, _ = cv2.Rodrigues(v.rvec)
         H, W = img.shape[:2]
         uvz_v, pcv = _project(fpos, R, v.tvec, v.K)
@@ -549,14 +658,20 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         depth = np.full((H, W), 10.0, np.float32)
         depth[ys, xs] = (b * pcv[fF[f], 2]).sum(1)
         dmin = cv2.erode(depth, np.ones((3, 3), np.uint8))
+        fx, fy, wst = _landmark_warp(assets, verts, vn_c, v, R, dmin, W, H) if USE_WARP else (None, None, {})
+        pre.append({"R": R, "depth": depth, "dmin": dmin, "ys": ys, "xs": xs, "f": f, "b": b, "fx": fx, "fy": fy, "wst": wst})
+    photo_align = _photo_align(pre, views, images, fpos, fF, fnrm, log) if USE_PHOTO_ALIGN and len(views) > 1 else {}
+    for i, (v, img) in enumerate(zip(views, images)):
+        R, depth, dmin = pre[i]["R"], pre[i]["depth"], pre[i]["dmin"]
+        H, W = img.shape[:2]
         # occluded side of an occlusion boundary: something much nearer within a few pixels (the nose tip
         # in front of the cheek / lip, the ear rim in front of the head). A pixel of misregistration would
         # paint the occluder's colour there. The occluding (near) side itself stays usable.
         k = 2 * EDGE_RADIUS + 1
         near_k = cv2.erode(depth, np.ones((k, k), np.uint8))
         uvz, pc = _project(P, R, v.tvec, v.K)
-        fx, fy, wst = _landmark_warp(assets, verts, vn_c, v, R, dmin, W, H) if USE_WARP else (None, None, {})
-        warp_stats[v.name] = wst
+        fx, fy = pre[i]["fx"], pre[i]["fy"]
+        warp_stats[v.name] = dict(pre[i]["wst"], photo_align=photo_align.get(v.name))
         if fx is not None:
             du, dv = _sample(fx, uvz[:, 0] - 0.5, uvz[:, 1] - 0.5), _sample(fy, uvz[:, 0] - 0.5, uvz[:, 1] - 0.5)
         else:

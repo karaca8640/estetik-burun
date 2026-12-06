@@ -113,12 +113,20 @@ def lmk_consistency(a, verts, v, rend, photo, mask):
 
 
 def main():
+    global METHODS
     ap = argparse.ArgumentParser()
     ap.add_argument("photos", nargs="+")
     ap.add_argument("--baseline", required=True)
     ap.add_argument("--loo", action="store_true")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--set", default="", help="texture settings for this run, e.g. PHOTO_ALIGN_MAX_PX:4")
+    ap.add_argument("--methods", default=",".join(METHODS), help="subset of " + ",".join(METHODS))
     args = ap.parse_args()
+    METHODS = tuple(args.methods.split(","))
+    for kv in filter(None, args.set.split(",")):
+        k, v = kv.split(":")
+        cur = getattr(texture, k)
+        setattr(texture, k, type(cur)(int(v)) if isinstance(cur, bool) else type(cur)(v))
     if len(args.photos) == 1 and Path(args.photos[0]).is_dir():
         paths = {s: Path(args.photos[0]) / f for s, f in SLOT_FILES.items()}
     else:

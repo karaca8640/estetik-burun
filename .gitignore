@@ -8,3 +8,4 @@ models/*.pkl
 data/eyelids/
 *.glb
 models/*.pth
+data/compare_colab/

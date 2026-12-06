@@ -204,6 +204,24 @@ Uygulamanın çekirdek akışı (oturtma, burun ince ayarı, doku, araçlar, ara
 
 - `experiments/colab/alt_models_colab.ipynb` (`make_notebook.py` ile üretilir): VGGTFace ve UVFaceFusion'ı Colab GPU'da kurar ve çalıştırır. **Gizlilik:** not defterinde fotoğraf yoktur. Fotoğrafları kullanıcı yükler; bu, fotoğrafların Google sunucularına gitmesi demektir ve karar kullanıcınındır. Son hücre fotoğrafları ve kırpımları siler. İndirilen zip yalnızca ağları, kırpma bilgisini ve maskeleri içerir.
 - `python experiments/compare_external.py <fotoğraf klasörü> <colab zip'i>`: dış modelin ağını UV üzerinden FLAME'e eşler, kararlı bölgelerde benzerlik + kırpılmış ICP ile hizalar. Bölge başına (burun, dudak, göz, alın) sapmayı mm olarak ve 90° profil fotoğraflarındaki siluet hatasını raporlar.
+  Her model kendi gördüğü fotoğraflardaki landmark'lara göre kendi en iyi konumuna yerleştirilir (benzerlik dönüşümü). Böylece nosesim yüzeyine hizalamanın getirdiği avantaj ortadan kalkar. Raporlananlar: profil silueti hatası (alın, burun, dudak ve çene bölümleri, mm), bölge başına landmark hatası (göz, kaş, burun, dudak, mm) ve nosesim'e göre fark. 3 fotoğraflı çalıştırmada 90° profiller modelin görmediği **gizli test** fotoğraflarıdır; adil karşılaştırma budur. `--own-texture` ile gri ve kaplamalı karşılaştırma sayfaları üretir: her model aynı projeksiyonla kaplanır, nosesim ayrıca kendi dokusuyla gösterilir.
+- `experiments/colab/colab_compat.py` (not defterine gömülüdür): Colab'daki Python 3.13 için uyumluluk düzeltmeleri. pycolmap ≥ 3.12'nin rig/frame API'si için yama yapılır (pycolmap 4.2.1 ile sentetik bundle adjustment üzerinde sınandı), open3d wheel'i yoksa trimesh tabanlı yerine geçen modül kullanılır, checkpoint'ler `weights_only=False` ile yüklenir ve FACER uzun çalıştırmadan önce sınanır.
+
+### Sonuç (Colab, T4, aynı 5 fotoğraf; 2026-12-06)
+Kaynak: `data/compare_colab/report.json`. Bu klasör fotoğraf içerdiği için git'e girmez. Değerler mm; ne kadar düşükse fotoğrafa o kadar yakın.
+
+| 3 fotoğraf (profiller gizli test) | alın profili | burun profili | göz lmk | kaş lmk | burun lmk | dudak lmk |
+|---|---|---|---|---|---|---|
+| **nosesim** | **0,96** | 2,17 | **3,53** | **2,33** | 2,33 | 4,79 |
+| UVFaceFusion | 2,63 | **2,13** | 4,05 | 5,36 | **2,02** | **4,32** |
+| VGGTFace | 2,11 | 3,15 | 8,64 | 4,52 | 3,60 | 12,63 |
+
+- 5 fotoğrafta nosesim tüm ölçülerde önde: burun profili 2,31, UVFaceFusion 2,83. Landmark ölçüsü nosesim'in kendi hedefi olduğu için 5 fotoğraflı durumda nosesim lehine yanlıdır; gizli test bu yüzden ayrı raporlanır. Dudak ve çene profili bıyık ve sakal nedeniyle geometri ölçüsü olarak kullanılmadı.
+- **VGGTFace** bu fotoğraflarda çalışmadı: 5 fotoğrafta mesh çöküyor, 3 fotoğrafta ağız bozuk çıkıyor.
+- **UVFaceFusion** düzgün bir yüz veriyor. Burun profilinde nosesim'le başa baş, alında yaklaşık 6 mm geride kalıyor (profil fotoğrafı nosesim'i doğruluyor), göz ve kaşta daha kötü. Ayrıca yalnızca yüzü kapsıyor (kulak, saç, boyun yok), GPU istiyor ve lisansı GPL-3 + NC. **Karar: entegre edilmedi.** Belirgin bir kazanç yok.
+- Burun araçları FLAME topolojisine bağlıdır (`noseWeight`, anatomi indeksleri). UVFaceFusion ağı ancak FLAME'e geometri aktarımıyla kullanılabilirdi; kazanç olmadığı için yapılmadı.
+- **Yoğun fotoğraf hizalaması** (`texture.USE_PHOTO_ALIGN`, varsayılan kapalı): her fotoğraf, öne daha yakın komşusuyla DIS optik akışıyla hizalanır. Leave-one-out testinde netlik ve kenar örtüşmesi arttı (burunda kenar korelasyonu 0,12'den 0,19'a), ama gizli fotoğraftaki renk hatası çoğu bölgede kötüleşti (yüz ΔE 10,48'den 10,78'e). Temkinli ayarda da alın kötüleşti. Bu yüzden açılmadı. Yan maliyeti yok, ileride başka ayarlarla denenebilir.
+- Pixel3DMM'nin UV tahminleriyle bağımsız projeksiyon ölçümü de denendi. Pixel3DMM→FLAME UV dönüşümü şablon üzerinde bile yaklaşık 3,5 mm belirsizlik taşıdığı için karar ölçütü yapılmadı.
 - `experiments/tex_ab.py`: aynı geometride doku ayarlarının A/B'si. `experiments/closeups.py`: alın, iki kulak, kafa arkası, boyun ve göz yakın çekimleri. `experiments/turntable.py`: 8 açı.
 - KeenFace örnek GLB'si yalnızca görsel karşılaştırma içindir; kodu ya da modeli kullanılmaz.
 

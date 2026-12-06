@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 CELLS = []
+COMPAT = Path(__file__).with_name("colab_compat.py").read_text(encoding="utf-8")
 
 
 def md(s):
@@ -54,6 +55,7 @@ assert torch.cuda.is_available(), "GPU yok: Çalışma zamanı türünü T4 GPU 
 code(r"""
 #@title 2. Kod ve bağımlılıklar
 import os, subprocess, time, json
+COMPAT_SRC = @@COMPAT@@  # experiments/colab/colab_compat.py
 T = {}
 t0 = time.time()
 os.chdir('/content')
@@ -63,10 +65,19 @@ for url in ['https://github.com/grignarder/vggtface.git',
     name = url.rstrip('.git').split('/')[-1]
     if not os.path.isdir(name):
         subprocess.run(['git', 'clone', '--depth', '1', url, name], check=True)
-# pycolmap 3.10 is the API vggt's np_to_pycolmap was written against
-!pip -q install "pycolmap==3.10.0" pytorch_lightning timm einops environs omegaconf pyfacer open3d largesteps libigl trimesh scikit-learn pandas ninja gdown plyfile
+# Colab today is Python 3.13: pycolmap 3.10 and open3d have no wheel for it. Current pycolmap is installed and the
+# repos are patched for its API (colab_compat.py below); open3d is replaced by a small trimesh-based stand-in if
+# pip cannot install it. Nothing in the algorithms changes.
+!pip -q install pycolmap pytorch_lightning timm einops environs omegaconf pyfacer largesteps libigl trimesh scikit-learn pandas ninja gdown plyfile
+!pip -q install open3d || echo "open3d: no wheel for this Python, the shim is used"
 !pip -q install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast.git
 !cd /content/pixel3dmm && pip -q install -e . --no-deps
+# torch >= 2.6 loads checkpoints with weights_only=True; the Pixel3DMM (Lightning) and fusion_net checkpoints hold
+# non-tensor objects. Only applies where the caller did not choose weights_only itself.
+os.environ['TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD'] = '1'
+open('/content/colab_compat.py', 'w').write(COMPAT_SRC)
+r = subprocess.run(['python', '/content/colab_compat.py', '/content'], capture_output=True, text=True)
+print(r.stdout, r.stderr[-2000:])
 
 # Pixel3DMM reads its paths from ~/.config/pixel3dmm/.env (only the UV predictor is used, no FLAME files needed)
 os.makedirs(os.path.expanduser('~/.config/pixel3dmm'), exist_ok=True)
@@ -79,9 +90,10 @@ open('/content/shims/pytorch3d/__init__.py', 'w').write('')
 open('/content/shims/pytorch3d/ops.py', 'w').write(
     'def knn_points(*a, **k):\n    raise NotImplementedError("pytorch3d stub: not used by VGGTFace inference")\n')
 os.environ['PYTHONPATH'] = '/content/shims:/content/pixel3dmm/src:' + os.environ.get('PYTHONPATH', '')
+import sys; sys.path.insert(0, '/content/shims')          # this kernel too (cell 9 reads meshes)
 T['install_s'] = round(time.time() - t0, 1)
 print('kurulum', T['install_s'], 's')
-""")
+""".replace("@@COMPAT@@", repr(COMPAT)))
 
 code(r"""
 #@title 3. Ağırlıklar (~6 GB)
@@ -185,6 +197,20 @@ def fix_bbox_arg(repo):
     del p
 for repo in ['vggtface', 'UVFaceFusion']:
     fix_bbox_arg(repo)
+# Lightning may pass weights_only itself (then the environment switch does not apply)
+import pytorch_lightning as pl
+if 'weights_only' in inspect.signature(pl.LightningModule.load_from_checkpoint).parameters:
+    for repo in ['vggtface', 'UVFaceFusion']:
+        f = f'/content/{repo}/preprocess.py'; s = open(f).read()
+        if 'weights_only=False' not in s:
+            s = s.replace('load_from_checkpoint(', 'load_from_checkpoint(weights_only=False, ', 1)
+            open(f, 'w').write(s); print(repo, ': load_from_checkpoint(weights_only=False)')
+# FACER check before the long runs: detector + parser on a blank image must load and run
+_p = facer.face_parser('farl/celebm/448', device=dev)
+_d = facer.face_detector('retinaface/mobilenet', device=dev)
+with torch.inference_mode():
+    _d(torch.zeros(1, 3, 256, 256, dtype=torch.uint8, device=dev))
+print('facer OK'); del _p, _d
 WORK = '/content/work'
 def run(cmd, cwd):
     t = time.time()
@@ -237,7 +263,6 @@ uv, f, v = load_template("./assets/flame_template.ply", refine_mesh=True)
 np.savez("/content/vggtface_template.npz", uvs=uv, faces=f, vertices=v)
 '''], cwd='/content/vggtface', env=os.environ.copy(), capture_output=True, text=True)
 print(r.stderr[-1500:])
-import open3d as o3d
 ZIP = '/content/nosesim_alt_results.zip'
 with zipfile.ZipFile(ZIP, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write('/content/crops.json', 'crops.json')
