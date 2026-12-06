@@ -24,10 +24,12 @@ def split_by_uv(faces: np.ndarray, ft: np.ndarray):
 EYE_MATERIAL = {"roughnessFactor": 0.06, "metallicFactor": 0.0}      # wet cornea: sharp highlights
 
 
-def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None, eye_faces=None):
+def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None, eye_faces=None, eye_tex=None,
+              eye_uv=None):
     """glTF binary with smooth vertex normals (seam-free) and a PBR material: base colour from the photos,
     metallic 0, roughness per face region (skin / T-zone / lips / eyes / hair) when given.
-    tex_bgr None: untextured grey mesh (geometry check)."""
+    tex_bgr None: untextured grey mesh (geometry check). eye_faces: eyeballs as their own primitive; with
+    eye_tex / eye_uv they use their own texture (texture.eye_texture), else the main one."""
     import trimesh
     from PIL import Image
 
@@ -47,11 +49,11 @@ def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None,
         mat = trimesh.visual.material.PBRMaterial(baseColorFactor=[200, 200, 200, 255], metallicFactor=0.0,
                                                   roughnessFactor=0.6)
         vis = trimesh.visual.TextureVisuals(material=mat)
-    def part(fsel, visual):
+    def part(fsel, visual, puv=None):
         f = np.asarray(faces)[fsel]
         used, inv = np.unique(f.ravel(), return_inverse=True)
         if isinstance(visual, trimesh.visual.TextureVisuals) and visual.uv is not None:
-            visual = trimesh.visual.TextureVisuals(uv=np.asarray(uv)[used], material=visual.material)
+            visual = trimesh.visual.TextureVisuals(uv=np.asarray(uv if puv is None else puv)[used], material=visual.material)
         m = trimesh.Trimesh(vertices=np.asarray(pos)[used], faces=inv.reshape(-1, 3), visual=visual, process=False)
         if normals is not None:
             m.vertex_normals = np.asarray(normals, np.float64)[used]
@@ -61,10 +63,12 @@ def write_glb(path: Path, pos, uv, faces, tex_bgr, normals=None, roughness=None,
         # eyeballs as their own primitive: same texture, glossy material (KeenFace-style separate eye material)
         sel = np.zeros(len(faces), bool)
         sel[np.asarray(eye_faces, np.int64)] = True
-        emat = trimesh.visual.material.PBRMaterial(baseColorTexture=img, **EYE_MATERIAL)
+        eimg = img if eye_tex is None else Image.fromarray(cv2.cvtColor(eye_tex, cv2.COLOR_BGR2RGB))
+        emat = trimesh.visual.material.PBRMaterial(baseColorTexture=eimg, **EYE_MATERIAL)
         scene = trimesh.Scene()
         scene.add_geometry(part(~sel, vis), geom_name="head")
-        scene.add_geometry(part(sel, trimesh.visual.TextureVisuals(uv=uv, material=emat)), geom_name="eyes")
+        euv = uv if eye_tex is None or eye_uv is None else eye_uv
+        scene.add_geometry(part(sel, trimesh.visual.TextureVisuals(uv=euv, material=emat), euv), geom_name="eyes")
         scene.export(str(path), file_type="glb", include_normals=normals is not None)
         return
     m = trimesh.Trimesh(vertices=pos, faces=faces, visual=vis, process=False,

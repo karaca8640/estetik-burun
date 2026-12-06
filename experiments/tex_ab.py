@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend import subdiv, texture  # noqa: E402
+from backend import ear_fit, subdiv, texture  # noqa: E402
 from backend.assets import get_assets  # noqa: E402
 from backend.debug import Debug  # noqa: E402
 from backend.export import write_glb  # noqa: E402
@@ -28,7 +28,7 @@ def main():
     photos, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
     a = get_assets()
-    cache = out / "fit_cache.pkl"
+    cache = out / "fit_cache_ears.pkl"           # fit + ear outline fit, as in the pipeline
     if cache.exists():
         verts, tviews = pickle.loads(cache.read_bytes())
     else:
@@ -41,6 +41,7 @@ def main():
                 views.append(View(slot, det.pts, intrinsics(bgr, focal), (bgr.shape[1], bgr.shape[0]), WEIGHTS[slot]))
                 imgs.append(bgr)
         verts, _ = Fitter(a).fit(views)
+        verts, _ = ear_fit.refine_ears(a, verts, views, imgs)
         tviews = []
         for v, img in zip(views, imgs):
             full = load_image((photos / SLOT_FILES[v.name]).read_bytes(), TEX_MAX_SIDE)[0]
@@ -67,7 +68,12 @@ def main():
         tex, info = texture.build_texture(a, verts, tviews, fulls, log=lambda m: print("  ", m), debug=dbg)
         if dbg:
             dbg.flush()
-        write_glb(out / f"{name}.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=info["roughness"])
+        eye_v = np.zeros(a.flame.n_verts, bool)
+        eye_v[np.concatenate([a.masks["left_eyeball"], a.masks["right_eyeball"]])] = True
+        eye_f = (sub["S"] @ eye_v[vi].astype(np.float64)) > 0.999
+        eye_tris = np.flatnonzero(eye_f[sub["faces"]].all(1))
+        write_glb(out / f"{name}.glb", fpos, sub["uv"], sub["faces"], tex, normals=fnrm, roughness=info["roughness"],
+                  eye_faces=eye_tris, eye_tex=info.get("eye_tex"), eye_uv=info.get("eye_uv"))
         print(f"{name}: {time.time() - t:.1f}s coverage {info['coverage']}")
 
 

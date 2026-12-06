@@ -39,7 +39,8 @@ SLOT_FILES = {"front": "ön.jpeg", "right45": "sağ çapraaz.jpeg", "left45": "s
               "right90": "sağ.jpeg", "left90": "sol.jpeg"}
 WEIGHTS = {"front": 1.0, "right45": 1.0, "left45": 1.0, "right90": 0.8, "left90": 0.8}
 METHODS = ("before", "after_nowarp", "after")
-REGIONS = ["face", "left_eye_region", "right_eye_region", "lips", "nose", "forehead", "left_ear", "right_ear"]
+REGIONS = ["face", "left_eye_region", "right_eye_region", "lips", "nose", "forehead", "left_ear", "right_ear",
+           "left_eyeball", "right_eyeball"]          # eye_region masks hold the lids, not the eyeball
 
 
 def load_baseline(path):
@@ -62,9 +63,9 @@ def render(fpos, faces, uv, tex, v, W, H, region_of_face):
     ids = face_id_buffer(xy, faces, W, H, order)
     ys, xs, f, b = pixel_bary(ids, xy, faces)
     t = (b[:, :, None] * uv[faces[f]]).sum(1)
-    T = tex.shape[0]
+    TH, TW = tex.shape[:2]                            # the atlas with the eye texture is not square
     out = np.zeros((H, W, 3), np.uint8)
-    out[ys, xs] = np.clip(texture._sample(tex, t[:, 0] * T - 0.5, (1 - t[:, 1]) * T - 0.5).reshape(-1, 3), 0, 255)
+    out[ys, xs] = np.clip(texture._sample(tex, t[:, 0] * TW - 0.5, (1 - t[:, 1]) * TH - 0.5).reshape(-1, 3), 0, 255)
     reg = np.zeros((H, W), np.int32)                  # bit mask of regions, only well-facing surface (< 60 deg)
     good = cosf[f] > 0.5
     reg[ys[good], xs[good]] = region_of_face[f[good]]
@@ -171,12 +172,16 @@ def main():
                 tex = base.build_texture(a, verts, [tviews[i] for i in keep], [fulls[i] for i in keep])
             except TypeError:                        # very old interface
                 tex = base.build_texture(a, verts, [views[i] for i in keep], [imgs[i] for i in keep])
-            tex = tex[0] if isinstance(tex, tuple) else tex
+            if isinstance(tex, tuple):
+                tex, uv_m = texture.combined_atlas(tex[0], tex[1] if len(tex) > 1 and isinstance(tex[1], dict) else None, uv)
+            else:
+                uv_m = uv
         else:
             texture.USE_WARP = method == "after"
-            tex, _ = texture.build_texture(a, verts, [tviews[i] for i in keep], [fulls[i] for i in keep])
+            tex, info = texture.build_texture(a, verts, [tviews[i] for i in keep], [fulls[i] for i in keep])
+            tex, uv_m = texture.combined_atlas(tex, info, uv)      # own eye texture, if any
             texture.USE_WARP = True
-        return tex, time.perf_counter() - t
+        return (tex, uv_m), time.perf_counter() - t
 
     results = {"geometry": {"verts_sha": __import__("hashlib").sha1(verts.astype(np.float32).tobytes()).hexdigest()}}
     modes = [("all", None)] + ([("loo", i) for i in range(len(views))] if args.loo else [])
@@ -184,10 +189,10 @@ def main():
         keep = [i for i in range(len(views)) if i != held]
         targets = range(len(views)) if held is None else [held]
         for method in METHODS:
-            tex, dt = build(method, keep)
+            (tex, uv_m), dt = build(method, keep)
             for i in targets:
                 v, img = tviews[i], fulls[i]                    # compared at the photo's full resolution
-                rend, reg = render(fpos, faces, uv, tex, v, img.shape[1], img.shape[0], region_of_face)
+                rend, reg = render(fpos, faces, uv_m, tex, v, img.shape[1], img.shape[0], region_of_face)
                 m = metrics(img, rend, reg)
                 m["geo"] = lmk_consistency(a, verts, v, rend, img, reg > 0) if abs(views[i].yaw) < 45 else None
                 results.setdefault(mode, {}).setdefault(v.name, {})[method] = m

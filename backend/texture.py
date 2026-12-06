@@ -622,6 +622,94 @@ def _photo_align(pre, views, images, fpos, fF, fnrm, log=None):
     return stats
 
 
+EYE_TEX_RES = 512                           # per eye; 0 = eyes keep FLAME's (tiny) eyeball UV in the main texture
+
+
+def eye_texture(assets, views, images, pre, fpos, sub, vi, region_view, gains, res_eye=EYE_TEX_RES, log=None):
+    """Own texture for the eyeballs (KeenFace-style separate eye material).
+
+    FLAME's eyeballs share one small UV island: the visible part of an eye got ~25 texels across while the
+    photo shows it with ~80 px, so the eye was a blurred grey band. Here every eyeball gets its own disk
+    (Lambert azimuthal equal-area map around the forward axis: the front of the eye gets most texels, the
+    back is squeezed to the rim) in a (res_eye x 2 res_eye) image, sampled directly from the photo the eye
+    region already comes from (front), through the same landmark alignment field and depth test.
+    Nothing is drawn: only photographed eyeball pixels; the rest is a smooth extension of their colours.
+    Returns (BGR uint8 image, uv per render vertex with the eye vertices replaced, eye vertex ids, stats)."""
+    S = sub["S"]
+    uv_new = sub["uv"].astype(np.float64).copy()
+    out = np.zeros((res_eye, 2 * res_eye, 3), np.float32)
+    known = np.zeros((res_eye, 2 * res_eye), np.uint8)
+    names = [v.name for v in views]
+    eye_ids, stats = [], {}
+    gy, gx = np.mgrid[0:res_eye, 0:res_eye]
+    a = 2 * (gx + 0.5) / res_eye - 1                         # disk coordinates, +y up
+    b = 1 - 2 * (gy + 0.5) / res_eye
+    rr = np.hypot(a, b)
+    ind = rr < 0.999
+    th, ph = 2 * np.arcsin(np.clip(rr[ind], 0, 1)), np.arctan2(b[ind], a[ind])
+    dd = np.stack([np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)], 1)
+    for k, (key, reg) in enumerate((("left_eyeball", "left_eye_region"), ("right_eyeball", "right_eye_region"))):
+        m = np.zeros(assets.flame.n_verts, bool)
+        m[assets.masks[key]] = True
+        fv = np.flatnonzero((S @ m[vi].astype(np.float64)) > 0.999)
+        if len(fv) < 20:
+            continue
+        c = fpos[fv].mean(0)
+        rad = float(np.linalg.norm(fpos[fv] - c, axis=1).mean())
+        d = (fpos[fv] - c) / (np.linalg.norm(fpos[fv] - c, axis=1, keepdims=True) + 1e-12)
+        r = np.sin(np.arccos(np.clip(d[:, 2], -1, 1)) / 2)
+        phv = np.arctan2(d[:, 1], d[:, 0])
+        uv_new[fv, 0] = (k + 0.5 + 0.5 * r * np.cos(phv)) / 2
+        uv_new[fv, 1] = 0.5 + 0.5 * r * np.sin(phv)
+        eye_ids.append(fv)
+        i = names.index(region_view[reg]) if region_view.get(reg) in names else int(np.argmax([v.weight for v in views]))
+        v, img, pr = views[i], images[i], pre[i]
+        H, W = img.shape[:2]
+        p = c + rad * dd
+        uvz, _ = _project(p, pr["R"], v.tvec, v.K)
+        cam = -pr["R"].T @ np.ravel(v.tvec)
+        vdir = cam - p
+        cosv = (vdir * dd).sum(1) / np.linalg.norm(vdir, axis=1)
+        ok = (cosv > 0.2) & (uvz[:, 0] >= 1) & (uvz[:, 0] < W - 1) & (uvz[:, 1] >= 1) & (uvz[:, 1] < H - 1)
+        xi = np.clip(uvz[:, 0].astype(int), 0, W - 1)
+        yi = np.clip(uvz[:, 1].astype(int), 0, H - 1)
+        # not behind the eyelid. The plain depth buffer, not the eroded one used for the skin: the eroded one
+        # marks every eyeball texel within a pixel of the lid margin as hidden -> speckles of fill colour
+        ok &= uvz[:, 2] <= pr["depth"][yi, xi] + VIS_TOL
+        su, sv = uvz[:, 0], uvz[:, 1]
+        if pr["fx"] is not None:
+            du, dv = _sample(pr["fx"], su - 0.5, sv - 0.5), _sample(pr["fy"], su - 0.5, sv - 0.5)
+            su, sv = su - du, sv - dv
+        # (tested: keeping only pixels the face parser calls eye left 12k of 82k texels and the fill smeared
+        # the iris colour over the lids in side views; lid-skin pixels on the eyeball are the smaller error)
+        colr = _sample(img, su - 0.5, sv - 0.5) * gains[i]
+        ty, tx = gy[ind][ok], gx[ind][ok] + k * res_eye
+        out[ty, tx] = colr[ok]
+        known[ty, tx] = 1
+        stats[key] = {"photo": v.name, "texels_photographed": int(ok.sum()), "radius_mm": round(rad * 1000, 1)}
+    tex = np.clip(push_pull_fill(out, known), 0, 255).astype(np.uint8)
+    if log:
+        log(f"eye texture {2 * res_eye}x{res_eye}: {stats}")
+    ids = np.concatenate(eye_ids) if eye_ids else np.zeros(0, np.int64)
+    return tex, uv_new.astype(np.float32), ids, stats
+
+
+def combined_atlas(tex, info, uv):
+    """One image + uv for renders that take a single texture (tests, debug): the main texture with the eye
+    texture (texture.eye_texture) below it, scaled to the same width. Without an eye texture: unchanged."""
+    if info is None or info.get("eye_tex") is None:
+        return tex, uv
+    res = tex.shape[1]
+    eye = cv2.resize(info["eye_tex"], (res, res // 2), interpolation=cv2.INTER_AREA)
+    Ht = tex.shape[0] + eye.shape[0]
+    uv2 = np.asarray(uv, np.float64).copy()
+    uv2[:, 1] = 1 - (1 - uv2[:, 1]) * tex.shape[0] / Ht
+    ev = info["eye_verts"]
+    euv = np.asarray(info["eye_uv"], np.float64)[ev]
+    uv2[ev, 0] = euv[:, 0]
+    uv2[ev, 1] = 1 - ((1 - euv[:, 1]) * eye.shape[0] + tex.shape[0]) / Ht
+    return np.vstack([tex, eye]), uv2
+
 
 def build_texture(assets, verts, views, images, log=None, debug: Debug | None = None, res: int | None = None):
     """views: list of fit.View (with rvec/tvec), images: list of BGR arrays matching the views.
@@ -1179,9 +1267,14 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
     if log:
         log(f"texture {res}px: coverage {good.mean() * 100:.1f}% of texels photographed, clothing dropped "
             f"{hair.mean() * 100:.1f}%; photo pixels per texel (median) " + str(regions_ppt))
+    if EYE_TEX_RES > 0:
+        info["eye_tex"], info["eye_uv"], info["eye_verts"], info["eye_stats"] = eye_texture(
+            assets, views, images, pre, fpos, sub, vi, region_view, gains, log=log)
+        if dbg:
+            dbg.img("tex_31_eyes", info["eye_tex"], None)
     if dbg:
         dbg.uv("tex_30_confidence", rs, res, conf)
-        dbg.put("texture", {k: v for k, v in info.items() if k not in ("confidence", "roughness")})
+        dbg.put("texture", {k: v for k, v in info.items() if k not in ("confidence", "roughness", "eye_tex", "eye_uv", "eye_verts")})
     return tex, info  # BGR
 
 

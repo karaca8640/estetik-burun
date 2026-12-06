@@ -98,9 +98,21 @@ export class Viewer {
       rough.colorSpace = THREE.NoColorSpace;
     } catch (e) { rough = null; }
     this.material = new THREE.MeshPhysicalMaterial({ map: tex, ...skin, ...(rough ? { roughnessMap: rough, roughness: 1.0 } : {}) });
-    // eyes: own wet, glossy material (cornea highlight); same texture, so the iris stays the photo's
+    // eyes: own wet, glossy material (cornea highlight). Newer runs have an own eye texture (eye.png, sampled
+    // from the photo at full resolution, own UV for the eyeball vertices); older ones use the main texture.
+    let eyeTex = tex;
+    if (sub && sub.eyeVerts && sub.eyeUvs) {
+      try {
+        eyeTex = await new THREE.TextureLoader().loadAsync(textureUrl.replace(/texture\.(png|jpg)$/, 'eye.png'));
+        eyeTex.colorSpace = THREE.SRGBColorSpace;
+        eyeTex.anisotropy = 8;
+        const ev = decode(sub.eyeVerts, Uint32Array), euv = decode(sub.eyeUvs, Float32Array);
+        this.rUv = this.rUv.slice();                    // eye vertices belong to eye triangles only
+        for (let j = 0; j < ev.length; j++) { this.rUv[2 * ev[j]] = euv[2 * j]; this.rUv[2 * ev[j] + 1] = euv[2 * j + 1]; }
+      } catch (e) { eyeTex = tex; }
+    }
     this.eyeMaterial = new THREE.MeshPhysicalMaterial({
-      map: tex, roughness: 0.12, metalness: 0, specularIntensity: 1.0, ior: 1.376,
+      map: eyeTex, roughness: 0.12, metalness: 0, specularIntensity: 1.0, ior: 1.376,
       clearcoat: 1.0, clearcoatRoughness: 0.04,
     });
     this.materials = [this.material, this.eyeMaterial];

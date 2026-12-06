@@ -141,9 +141,9 @@ def render_view(fpos, faces, uv, tex, v, W, H, shade=True):
     out = np.zeros((H, W, 3), np.uint8)
     grey = np.zeros((H, W, 3), np.uint8)
     t = (b[:, :, None] * uv[faces[f]]).sum(1)
-    T = tex.shape[0]
-    mx = (t[:, 0] * T - 0.5).astype(np.float32)
-    my = ((1 - t[:, 1]) * T - 0.5).astype(np.float32)
+    TH, TW = tex.shape[:2]                                   # atlases need not be square
+    mx = (t[:, 0] * TW - 0.5).astype(np.float32)
+    my = ((1 - t[:, 1]) * TH - 0.5).astype(np.float32)
     from .texture import _sample
     out[ys, xs] = np.clip(_sample(tex, mx, my).reshape(-1, 3), 0, 255).astype(np.uint8)
     nrm = fn / (np.linalg.norm(fn, axis=1, keepdims=True) + 1e-12)

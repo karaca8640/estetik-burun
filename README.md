@@ -163,6 +163,29 @@ Denenip geri alınanlar:
 - Bu bölgeler düz dolgudur ve `confidence.png`'de 0'dır. Fotoğrafta olmayan ten ya da saç dokusu bilerek **üretilmiyor**: başkasının dokusu ya da GAN tamamlaması kullanılmaz.
 - Daha iyisi için açık yakayla ve baş üstü/arkadan ek fotoğraf çekilmelidir.
 
+#### Ölçüm: kulak arkası ve ayrı göz dokusu (2026-12-06, bırak-birini, önceki commit'e karşı)
+- **Kulak arkası:**
+  - Yüz, göz ve kulak kepçesi dışında, fotoğraflanmış alan UV'de morfolojik açmadan geçirilir (UV ada kenarları nötr sayılır). Kulak altındaki saç kırıntıları ve testere uçları dolguya döner; bu çekimde 2 686 dokusel.
+  - Kulağın görünmeyen arkası artık kenardan görülen kırmızı jantın düz kopyası değildir. Kenarda 4 mm boyunca oradaki renk kullanılır, sonra kulağın kendi medyan ten rengi.
+  - Ölçüm: kulak keskinliği 0,59 / 0,84'ten 0,65 / 0,94'e çıktı; kulak ΔE 12,43 / 12,43'ten 12,50 / 12,41'e (sol / sağ). Yüz, burun, dudak ve göz değişmedi.
+- **Ayrı göz dokusu (`eye.png`, `EYE_TEX_RES`):**
+  - FLAME'in iki göz küresi küçük bir UV adasını paylaşır. Gözün görünen kısmı dokuda ~25 dokusel genişliğindeydi, fotoğrafta ise ~80 px; göz gri bir bant gibi görünüyordu.
+  - Artık her göz küresinin kendi eşit alanlı (Lambert azimutal) diski vardır (1024×512). Disk, ön fotoğraftan aynı landmark hizalaması ve derinlik testiyle doğrudan örneklenir. İris, sklera ve kirpik çizgisi fotoğraftan gelir; görünmeyen kısım yalnızca kenardan uzatılır, hiçbir şey çizilmez.
+  - GLB'de göz primitive'i bu dokuyu kullanır. Görüntüleyici göz köşelerinin UV'sini değiştirir. OBJ dışa aktarımı ana dokudaki eski gözleri kullanmaya devam eder.
+
+| Göz küresi (sol / sağ) | önce | sonra |
+|---|---|---|
+| Keskinlik (render / fotoğraf gradyan enerjisi), tüm fotoğraflar | 0,17 / 0,91 | **1,26** / 3,09 |
+| Kenar örtüşmesi, tüm fotoğraflar | 0,13 / 0,11 | **0,18 / 0,21** |
+| Kenar örtüşmesi, bırak-birini | 0,10 / 0,06 | 0,04 / **0,21** |
+| Renk farkı ΔE, tüm fotoğraflar | 10,2 / 9,8 | 11,5 / 13,3 (kötü) |
+
+Dürüst yorum:
+- Göz artık fotoğraftaki göze benziyor (iris, sklera, ışık yansıması).
+- ΔE kötüleşti, çünkü keskin ve yüksek kontrastlı iris/kirpik kenarı birkaç piksel kaydığında bulanık bir ortalamadan daha çok ceza alır.
+- Bilinen kusur: göz şekli ön fotoğrafa göre oturtulduğu için 3D göz küresi üst kapağın içinden yer yer taşıyor. Orada kapak derisi rengi noktalar halinde görünüyor; eskiden aynı yerde koyu gri bir bant vardı.
+- Ayrıştırıcının "göz" sınıfıyla sınırlamak denendi. Fotoğraflanmış göz dokuselleri 82k'dan 12k'ya düştü ve iris rengi kapaklara yayıldı, bu yüzden kullanılmadı.
+
 #### Neden yoğun fotoğraf hizalaması kapalı? (`USE_PHOTO_ALIGN`)
 Yöntem: her fotoğraf, öne daha yakın komşusuyla hizalanır (90° → 45° → ön). Komşu fotoğraf, oturtulmuş yüzey üzerinden bu fotoğrafın kamerasına taşınır. Aradaki kayma DIS optik akışıyla ölçülür, ileri-geri kontrol edilir, ~6 mm ölçeğinde yumuşatılır ve 8 px ile sınırlanır.
 - **Ölçüm (bırak-birini, aynı 5 fotoğraf):**
