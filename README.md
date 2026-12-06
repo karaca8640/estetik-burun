@@ -269,6 +269,11 @@ Son sonuç: 12 aracın hepsi, ±0,01 mm / ±0,01° içinde.
 
 Model FLAME'in metrik ölçeğindedir (metre); kaydırıcılar mm cinsinden bu ölçeğe uygulanır.
 
+### Hazır burun şablonları (gösterim amaçlı)
+- Düzenleme ekranında üç kart var: düz, kalkık, küçük ve ince burun. Her kartın önden ve profilden önizleme görseli `frontend/img/nose/` klasöründedir.
+- Görseller kişiye ait değildir: FLAME'in ortalama kafasında yalnızca burun bölgesi sabit düzenlemelerle bir kez biçimlendirilip gri render alınmıştır (`experiments/nose_template_previews.py`; burun bölgesi dışında hiçbir köşe hareket etmez).
+- Kartlar şimdilik yalnızca önizlemedir: tıklanınca model değişmez, bir bildirim bunu söyler. Ameliyat sonucu garantisi değildir.
+
 ### Araç davranışı
 - Her araç kendi bölgesinde tam etkiyle çalışır, sonra kosinüs eğrisiyle yumuşakça sıfıra iner. Burun maskesinin dışına geodezik mesafeyle 10 mm'lik yumuşak bir geçiş vardır. Bu yüzden basamak, yırtılma ya da delik oluşmaz.
 - Genişlik araçları (uç, kanat tabanı, sırt, kanat açıklığı) iki tarafı eşit etkiler: her taraf s/2 kadar hareket eder. Eğrilik düzeltme bu kuralın dışındadır.

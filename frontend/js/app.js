@@ -401,6 +401,14 @@ function showScreen(name) {
 }
 
 let toastT;
+// demo nose template cards: preview only, the model is not changed
+document.querySelectorAll('.tpl-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    document.querySelectorAll('.tpl-card').forEach((c) => c.classList.toggle('picked', c === card));
+    toast(`${card.querySelector('.tpl-name').textContent}: şablonlar şimdilik yalnızca önizleme, modelinize uygulanmaz.`);
+  });
+});
+
 function toast(msg, err = false) {
   const t = $('#toast');
   t.textContent = msg; t.className = `toast${err ? ' err' : ''}`; t.hidden = false;
