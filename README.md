@@ -2,7 +2,7 @@
 
 Telefonla çekilmiş üç fotoğraftan (ön, sağ çapraz, sol çapraz) kişinin kendisine benzeyen, kendi ten dokusu giydirilmiş bir 3D kafa üretir. Burnu 12 araçla (mm / derece cinsinden) düzenletir ve sonucu 6 standart görünümde, aynı kamerayla, öncesiyle karşılaştırır.
 
-Bütün hesaplar yerel bilgisayarda yapılır. Ekran kartı gerekmez; gerçek fotoğraflarla ölçülen süre işlemcide yaklaşık 25 saniyedir.
+Bütün hesaplar yerel bilgisayarda yapılır. Ekran kartı gerekmez; gerçek fotoğraflarla ölçülen süre (Intel i5-10300H, 4 çekirdek, 8 GB RAM) 3 fotoğrafla yaklaşık 41 saniye, 5 fotoğrafla yaklaşık 50 saniyedir; en uzun adım ten dokusudur (~33–40 s).
 
 ## Hızlı başlangıç (Windows)
 
