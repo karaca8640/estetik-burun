@@ -42,6 +42,9 @@ TEXEL_FALLBACK = False                      # texels of unselected faces seen we
 TEXEL_FALLBACK_COS = 0.5                    # ... if that photo looks at them at least this head-on
 SCALP_KEEP_SKIN = True                      # steep scalp texels parsed as skin (real forehead above FLAME's hairline) kept
 FEATHER_M = 0.004                           # photo -> fill transition width outside the face (m); 0 = hard
+GOOD_OPEN_PX = 8                            # photographed specks / sawtooth tips outside the face smaller than this
+                                            # (UV px at 2048) become fill (morphological opening); 0 = off
+EAR_HIDDEN_BLEND_M = 0.004                  # hidden ear: nearest photographed ear colour -> the ear's median over this
 GUTTER_PX = 8                               # UV islands extended by their own edge texels (no foreign colour at seams)
 SEAM_MODE = "twoband"                       # or "leveling" (Waechter et al. global seam levelling)
 SUBST_MIN_QUALITY = 0.3                     # parsing: replacement photo needs this share of the best quality
@@ -619,6 +622,7 @@ def _photo_align(pre, views, images, fpos, fF, fnrm, log=None):
     return stats
 
 
+
 def build_texture(assets, verts, views, images, log=None, debug: Debug | None = None, res: int | None = None):
     """views: list of fit.View (with rvec/tvec), images: list of BGR arrays matching the views.
     Returns (texture BGR uint8 res x res, info dict: confidence map, roughness map, per-photo share...)."""
@@ -999,6 +1003,21 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         hs &= ~collar
         if log:
             log(f"hairline at the back: {(hy - eye_y) * 1000:.0f} mm from eye level; collar texels dropped: {collar.sum()}")
+    if GOOD_OPEN_PX > 0:
+        # small photographed specks and sawtooth tips outside the face (hair fragments under the ear, single
+        # triangles of a grazing photo) read as dirt on the fill: a morphological opening of the photographed
+        # area in UV removes what is narrower than ~2 x GOOD_OPEN_PX. Texels outside the UV islands count as
+        # photographed, so island borders (seams) are not eroded.
+        r = max(1, int(round(GOOD_OPEN_PX * res / 2048)))
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        M = np.ones((res, res), np.uint8)
+        M[rs["ys"], rs["xs"]] = good
+        Mo = cv2.dilate(cv2.erode(M, k), k)
+        cut = good & ~face & ~eyes & ~ear_strict & (Mo[rs["ys"], rs["xs"]] == 0)
+        good &= ~cut
+        hs &= ~cut
+        if log:
+            log(f"photographed specks outside the face turned into fill: {cut.sum()}")
     col_h = None
     if log:
         log(f"dark hair texels used for the scalp fill: {hs.sum()}")
@@ -1094,6 +1113,25 @@ def build_texture(assets, verts, views, images, log=None, debug: Debug | None = 
         w = np.where(ok, 1.0 / (np.where(ok, d, 1.0) + 1e-3), 0.0)
         has = w.sum(1) > 0
         ce = (col[src_e[np.minimum(nn, len(src_e) - 1)]] * w[..., None]).sum(1) / np.maximum(w.sum(1), 1e-9)[:, None]
+        if EAR_HIDDEN_BLEND_M > 0:
+            # the nearest photographed texels are the rim seen edge-on (dark, red, translucent): they were
+            # copied over the whole back of the ear as a flat red patch. Only right at the rim they are used;
+            # further in, the ear's own typical skin tone (median of its well-seen texels, per side)
+            side = P[:, 0] < verts[:, 0].mean()
+            med = np.zeros((len(hid_e), 3))
+            for sd in (side, ~side):
+                well = good & ear_tex & sd & (best >= 0.4)
+                if well.sum() < 300:
+                    well = good & ear_tex & sd & (best >= 0.15)
+                if well.sum() >= 50:
+                    lw = col[well] @ _LUM
+                    sel = (lw > np.percentile(lw, 20)) & (lw < np.percentile(lw, 90))
+                    med[sd[hid_e]] = np.median(col[well][sel], 0)
+                else:
+                    med[sd[hid_e]] = ce[sd[hid_e]]
+            tt = np.clip(np.where(ok[:, 0], d[:, 0], 1.0) / EAR_HIDDEN_BLEND_M, 0, 1)
+            wn = (1 - tt * tt * (3 - 2 * tt))[:, None]
+            ce = ce * wn + med * (1 - wn)
         col[hid_e[has]] = ce[has]
         if log:
             log(f"hidden ear texels coloured from the photographed ear: {has.sum()}")
