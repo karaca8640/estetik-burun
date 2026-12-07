@@ -4,10 +4,33 @@ Telefonla çekilmiş üç fotoğraftan (ön, sağ çapraz, sol çapraz) kişinin
 
 Bütün hesaplar yerel bilgisayarda yapılır. Ekran kartı gerekmez; gerçek fotoğraflarla ölçülen süre (Intel i5-10300H, 4 çekirdek, 8 GB RAM) 3 fotoğrafla yaklaşık 41 saniye, 5 fotoğrafla yaklaşık 50 saniyedir; en uzun adım ten dokusudur (~33–40 s).
 
+**Takım:** Lumera (Takım 25): Halil Karaca, Fevzi Aslan · Marmara Bölgesi Yapay Zekâ Hackathonu, 5–6 Aralık 2026, Sakarya Üniversitesi
+**Kaynak kod:** https://github.com/karaca8640/estetik-burun (dal: `experimental/face-quality`)
+
+## Demo ve teslim belgeleri
+
+Jüriye ayrıca teslim edilen dosyalar:
+
+| Dosya | İçerik |
+|---|---|
+| `NoseSim_Tanitim.mp4` | 3:28 tanıtım videosu: problem, akış, iki gerçek demo, kalite kontrolleri, hız |
+| `Kisi1_ekran_kaydi_demo_github.mp4` | Kişi 1 demosu: 5 fotoğraf → model (~51 s) → burun düzenleme → karşılaştırma |
+| `Test_ekran_kaydi_demo_github.mp4` | Test kişisi demosu: 3 fotoğraf + video → model (~63 s) → düzenleme |
+| `Lumera_NoseSim_Proje_Raporu.pdf` | Proje raporu |
+| `NoseSim_Model_Raporu.pdf` | Model raporu: doğrulama sonuçları, karşılaştırma, sınırlar |
+| `Hackathon_3D_Burun_Sunum.pptx` | Sunum |
+
+Demo videoları ve üretilen 3D modeller kişisel yüz verisi içerdiği için bu depoya **eklenmez**.
+
+Demoda ölçülenler (iki model için de): araç hatası 0,00 mm, dikiş açıklığı 0, burun dışında hareket yok, ters dönmüş üçgen 0, güncelleme başına ~1 ms.
+
+> Simülasyon bir görselleştirmedir; tıbbi tanı ya da ameliyat sonucu garantisi değildir.
+
 ## Hızlı başlangıç (Windows)
 
 ```powershell
-cd C:\Desktop\hackathon\nosesim
+git clone -b experimental/face-quality https://github.com/karaca8640/estetik-burun.git nosesim
+cd nosesim
 python -m venv .venv
 .\.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 .\.venv\Scripts\python -m pip install -r requirements.txt
