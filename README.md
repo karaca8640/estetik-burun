@@ -5,6 +5,7 @@ Telefonla çekilmiş üç fotoğraftan (ön, sağ çapraz, sol çapraz) kişinin
 Bütün hesaplar yerel bilgisayarda yapılır. Ekran kartı gerekmez; gerçek fotoğraflarla ölçülen süre (Intel i5-10300H, 4 çekirdek, 8 GB RAM) 3 fotoğrafla yaklaşık 41 saniye, 5 fotoğrafla yaklaşık 50 saniyedir; en uzun adım ten dokusudur (~33–40 s).
 
 **Takım:** Lumera (Takım 25): Halil Karaca, Fevzi Aslan · Marmara Bölgesi Yapay Zekâ Hackathonu, 5–6 Aralık 2026, Sakarya Üniversitesi
+
 **Kaynak kod:** https://github.com/karaca8640/estetik-burun (dal: `experimental/face-quality`)
 
 ## Demo ve teslim belgeleri
